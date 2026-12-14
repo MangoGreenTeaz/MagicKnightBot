@@ -91,9 +91,11 @@ class App:
         self.auto_claim_daily = botmod.get_saved_auto_claim_daily()
         self.auto_claim_week_ach = botmod.get_saved_auto_claim_week_ach()
         self.auto_claim_perm_ach = botmod.get_saved_auto_claim_perm_ach()
+        self.headless_mode = botmod.get_saved_headless_mode()
         self.auto_claim_var = tk.BooleanVar(value=self.auto_claim_daily)
         self.auto_claim_week_ach_var = tk.BooleanVar(value=self.auto_claim_week_ach)
         self.auto_claim_perm_ach_var = tk.BooleanVar(value=self.auto_claim_perm_ach)
+        self.headless_var = tk.BooleanVar(value=self.headless_mode)
         self.auto_claim_hint_var = tk.StringVar(value="")
         self.mode_var = tk.StringVar(value=self.MODE_LABELS[self.combat_mode])
         self.global_strategy_var = tk.StringVar(value=self.GLOBAL_STRATEGY_LABELS[self.global_strategy])
@@ -2010,6 +2012,20 @@ class App:
         ).pack(side="left")
         r += 1
 
+        adv_headless_var = tk.BooleanVar(value=bool(self.headless_var.get()))
+        hl_row = tk.Frame(card, bg=THEME["card"])
+        hl_row.grid(row=r, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        RoundedCheckbutton(
+            hl_row, text="静默后台挂机（不弹出浏览器窗口）", variable=adv_headless_var, font=FONT, bg=THEME["card"],
+        ).pack(side="left", padx=(0, 6))
+        HelpTooltipIcon(
+            hl_row,
+            "勾选后挂机时以无头模式在后台运行，桌面与任务栏均不显示浏览器窗口（默认不勾选）；\n"
+            "• 首次点击「登录斗鱼」扫码时仍会弹出可见窗口；\n"
+            "• 挂机途中修改本开关需下次点击「开始挂机」时生效。",
+        ).pack(side="left")
+        r += 1
+
         adv_claim_row = tk.Frame(card, bg=THEME["card"])
         adv_claim_row.grid(row=r, column=0, columnspan=4, sticky="w", pady=(2, 2))
         self.claim_btn = RoundedButton(
@@ -2093,6 +2109,8 @@ class App:
             self.on_auto_claim_week_ach_toggle()
             self.auto_claim_perm_ach_var.set(bool(adv_perm_ach_var.get()))
             self.on_auto_claim_perm_ach_toggle()
+            self.headless_var.set(bool(adv_headless_var.get()))
+            self.on_headless_toggle()
 
             self.gap_min_val, self.gap_max_val = g_res[0], g_res[1]
             self.play_min_val, self.play_max_val = p_res[0], p_res[1]
@@ -2115,6 +2133,7 @@ class App:
             adv_daily_var.set(botmod.DEFAULT_AUTO_CLAIM_DAILY)
             adv_week_ach_var.set(botmod.DEFAULT_AUTO_CLAIM_WEEK_ACH)
             adv_perm_ach_var.set(botmod.DEFAULT_AUTO_CLAIM_PERM_ACH)
+            adv_headless_var.set(botmod.DEFAULT_HEADLESS_MODE)
             gap_min_var.set(str(int(botmod.DEFAULT_GAP_MIN)))
             gap_max_var.set(str(int(botmod.DEFAULT_GAP_MAX)))
             play_min_var.set(str(int(botmod.DEFAULT_PLAY_MIN)))
@@ -2221,6 +2240,12 @@ class App:
         if self.bot:
             self.bot.auto_claim_perm_ach = enabled
             self.bot.auto_claim_ach = bool(self.auto_claim_week_ach or enabled)
+
+    def on_headless_toggle(self):
+        enabled = bool(self.headless_var.get())
+        self.headless_mode = enabled
+        botmod.save_headless_mode(enabled)
+        self._log_debug("[系统] 静默后台挂机（无头浏览器）：%s（已保存，下次开局生效）" % ("开启" if enabled else "关闭"), "sys")
 
     def _get_effective_rid_raw(self):
         if self.adv_win and self.adv_win.winfo_exists() and self.rid_entry is not None:
@@ -2470,7 +2495,7 @@ class App:
              play_min=40.0, play_max=60.0, rest_min=5.0, rest_max=20.0, limit_dmg=False):
         try:
             botmod.MagicKnightBot._kill_stale_chrome()
-            self.bot = botmod.MagicKnightBot(rid=rid, rounds=rounds, god=self.god,
+            self.bot = botmod.MagicKnightBot(rid=rid, rounds=rounds, headless=self.headless_mode, god=self.god,
                                              gap_min=gap_min, gap_max=gap_max,
                                              play_min=play_min, play_max=play_max,
                                              rest_min=rest_min, rest_max=rest_max,

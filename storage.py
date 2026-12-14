@@ -48,6 +48,7 @@ DEFAULT_AUTO_CLAIM_DAILY = True
 DEFAULT_AUTO_CLAIM_WEEK_ACH = True
 DEFAULT_AUTO_CLAIM_PERM_ACH = False
 DEFAULT_AUTO_CLAIM_ACH = True
+DEFAULT_HEADLESS_MODE = False
 DEFAULT_ROUND_MODE = "unlimited_free"    # unlimited_coin | unlimited_free | custom
 DEFAULT_CUSTOM_ROUNDS = 1
 DEFAULT_GAP_MIN = 1.0                    # 局间随机间隔下限（分钟）
@@ -202,6 +203,19 @@ def save_auto_claim_perm_ach(enabled):
     """持久化「自动领取永久成就」开关"""
     cfg = load_config()
     cfg["auto_claim_perm_ach"] = bool(enabled)
+    return save_config(cfg)
+
+
+def get_saved_headless_mode():
+    """读取本地保存的「静默后台挂机（隐藏浏览器）」开关（默认 False）"""
+    val = load_config().get("headless_mode")
+    return bool(val) if isinstance(val, bool) else DEFAULT_HEADLESS_MODE
+
+
+def save_headless_mode(enabled):
+    """持久化「静默后台挂机（隐藏浏览器）」开关"""
+    cfg = load_config()
+    cfg["headless_mode"] = bool(enabled)
     return save_config(cfg)
 
 
