@@ -441,7 +441,7 @@ MAX_PASSIVE_NUM = 2      # 被动技能槽上限
 MOVE_BOT_JS = r"""
 (opt) => {
   if (window.__BOT__) clearInterval(window.__BOT__);
-  const G = window.__BOT_STATE = {dir:{x:0,y:0}, battles:0, notes:[],
+  const G = window.__BOT_STATE = {dir:{x:0,y:0}, smooth:{x:0,y:0}, battles:0, notes:[],
                                   bprev:{}, bullets:[], lastBulletScan:0,
                                   god: !!(opt && opt.god)};
   const find = (pred) => { const r=[]; const w=n=>{ if(!n||!n.components) return;
@@ -451,87 +451,96 @@ MOVE_BOT_JS = r"""
   const getFight = () => find(c=>c.__classname__==='fight')[0] || null;
   window.__BOT_HELPERS = {find, getFight};
 
+  const SKIP_CLS = {'enemy':1, 'player':1, 'fight':1, 'dropProp':1,
+                    'gameAnimation':1, 'animExt':1, 'colliderExt':1, 'rvo':1};
+  const RE_CHEST  = /box|chest/i;
+  const RE_MAGNET = /pickup|magnet/i;
+  const RE_HEAL   = /healpotion|heal_potion/i;
+  const RE_RARE   = /firejet|fire_jet|chip|buff/i;
+
   window.__BOT__ = setInterval(() => {
     try {
-      const f = getFight(); if (!f) { G.dir.x=0; G.dir.y=0; G.fight=false; return; }
+      const f = getFight(); if (!f) { G.dir.x=0; G.dir.y=0; G.smooth.x=0; G.smooth.y=0; G.fight=false; return; }
       G.fight = true;
-      // 弹窗（暂停）检测
-      let popOpen = false;
-      const s = cc.director.getScene();
-      (function w(n){ if(!n || popOpen) return;
-        if (n.name==='popupParent') {
-          for (const c of n.children) if (c.activeInHierarchy && c.name!=='mask') popOpen = true;
-          return;
-        }
-        for (const ch of n.children) w(ch);
-      })(s);
-
       const now = Date.now();
       const pp = f.player.node.worldPosition;
-      // 存活过滤（对齐游戏内判定：node 激活 + 未失败 + HP>0），
-      // 否则对象池里已回收的敌人位置会残留，导致 bot 追着"幽灵怪"越跑越远
-      const enemies = find(c=>c.__classname__==='enemy' && c.isInit).filter(e =>
-        e.node && e.node.activeInHierarchy
-        && !(e.state && e.state.lose)
-        && !(e.data && typeof e.data.HP === 'number' && e.data.HP <= 0));
-      // 精英 / Boss：源码判定为 data.bossLevel > 0（小 Boss），
-      // >= spawn.finalBossLevel 为最终 Boss；isChallengeBoss 为挑战 Boss
+      const pUid2 = f.player.uid;
+      const scanBullets = !G.god && (now - G.lastBulletScan > 100 || !G.bullets);
+      if (scanBullets) G.lastBulletScan = now;
+
+      // 单次场景树遍历：同步收集弹窗状态、存活敌人、掉落物（非无敌/限伤模式才扫描弹道）
+      let popOpen = false;
+      const enemies = [];
+      const drops = [];
+      const nextBullets = scanBullets ? [] : null;
+      const seenCls = G.threatSeen = G.threatSeen || {};
+
+      (function scanScene(n){
+        if (!n) return;
+        if (n.name === 'popupParent') {
+          for (const c of (n.children || [])) {
+            if (c.activeInHierarchy && c.name !== 'mask') { popOpen = true; break; }
+          }
+          return;
+        }
+        const comps = n.components;
+        if (comps) {
+          for (const c of comps) {
+            const cls = c.__classname__;
+            if (!cls) continue;
+            if (cls === 'enemy') {
+              if (c.isInit && n.activeInHierarchy
+                  && !(c.state && c.state.lose)
+                  && !(c.data && typeof c.data.HP === 'number' && c.data.HP <= 0)) {
+                enemies.push(c);
+              }
+            } else if (cls === 'dropProp') {
+              if (c.isInit !== false) drops.push(c);
+            } else if (scanBullets && !SKIP_CLS[cls] && c.roleUid && c.roleUid !== pUid2 && n.activeInHierarchy) {
+              seenCls[cls] = (seenCls[cls] || 0) + 1;
+              const q = n.worldPosition;
+              nextBullets.push({uid:c.roleUid, cls:cls, x:q.x, y:q.y, node:n});
+            }
+          }
+        }
+        const chs = n.children;
+        if (chs) for (const ch of chs) scanScene(ch);
+      })(cc.director.getScene());
+
+      if (nextBullets) G.bullets = nextBullets;
+      if (G.god) { G.bullets = []; G.threats = []; G.bprev = {}; }
+      G.evBullets = G.bullets.length;
+
       const isBossLike = (e) => (e.data && (e.data.bossLevel || 0) > 0)
                                 || e.isChallengeBoss || !!e.finalBossDash;
-      // ---- 敌方伤害弹道（实时抓取+躲避）----
-      // 自动学习（每 ~100ms 扫描一次，跨帧缓存）：任何带 roleUid 且非玩家、
-      // 非本体类的活动组件都视为敌方伤害实体（bulletItem/stonyItem/Boss 冲刺自动纳入）
-      if (now - G.lastBulletScan > 100 || !G.bullets) {
-        G.lastBulletScan = now;
-        const SKIP_CLS = {'enemy':1, 'player':1, 'fight':1, 'dropProp':1,
-                          'gameAnimation':1, 'animExt':1, 'colliderExt':1, 'rvo':1};
-        const pUid2 = f.player.uid;
-        const seenCls = G.threatSeen = G.threatSeen || {};
-        const next = [];
-        (function scan(n){ if(!n || !n.components) return;
-          for (const c of n.components) {
-            const cls = c.__classname__;
-            if (!cls || SKIP_CLS[cls]) continue;
-            if (!c.roleUid || c.roleUid === pUid2) continue;   // 我方实体忽略
-            if (!c.node || !c.node.activeInHierarchy) continue;
-            seenCls[cls] = (seenCls[cls] || 0) + 1;
-            const q = c.node.worldPosition;
-            next.push({uid:c.roleUid, cls:cls, x:q.x, y:q.y, node:c.node});
-          }
-          for (const ch of (n.children || [])) scan(ch);
-        })(cc.director.getScene());
-        G.bullets = next;
-      }
-      G.evBullets = G.bullets.length;
-      // 敌弹逃逸向量：按"上一帧位置"算速度，对靠近玩家的弹做垂直切向规避
-      let bx=0, by=0, bThreat=0;
-      const prevMap = G.bprev;
-      G.threats = [];                       // 实时弹道数据（供抓取落盘）
-      for (const b of G.bullets) {
-        const dx = b.x-pp.x, dy = b.y-pp.y, d = Math.hypot(dx,dy)||1;
-        const pr = prevMap[b.uid];
-        let vx=0, vy=0;
-        if (pr) { vx = (b.x-pr.x)/0.12; vy = (b.y-pr.y)/0.12; }
-        G.threats.push({cls:b.cls, x:Math.round(b.x), y:Math.round(b.y),
-                        vx:Math.round(vx), vy:Math.round(vy),
-                        d:Math.round(d)});
-        if (d > 300) continue;
-        // 来向接近判定（点积>0 → 朝向玩家）
-        const closing = (vx*dx + vy*dy)/d > 40 || !pr;   // 无历史也当威胁（保守）
-        if (!closing) continue;
-        const w = (300-d)/300;
-        // 切向规避：垂直弹道方向，取使玩家离开弹道的一侧
-        const len = Math.hypot(vx,vy)||1;
-        let tx=-vy/len, ty=vx/len;
-        if (tx*dx + ty*dy < 0) { tx=-tx; ty=-ty; }
-        bx += tx * w * w * 2.6; by += ty * w * w * 2.6;
-        if (d < 260) bThreat = Math.max(bThreat, (260-d)/260);
-      }
-      G.bprev = {};
-      for (const b of G.bullets) G.bprev[b.uid] = {x:b.x, y:b.y};
 
-      // 本体排斥：挑战级大 Boss 强排斥；普通精英交给猎杀逻辑；
-      // 普通小怪仅极端贴身(<90)轻排斥（用户：拾取经验优先于躲普通小怪）
+      // ---- 敌方伤害弹道（仅普通躲避模式计算）----
+      let bx=0, by=0, bThreat=0;
+      if (!G.god) {
+        const prevMap = G.bprev;
+        G.threats = [];
+        for (const b of G.bullets) {
+          const dx = b.x-pp.x, dy = b.y-pp.y, d = Math.hypot(dx,dy)||1;
+          const pr = prevMap[b.uid];
+          let vx=0, vy=0;
+          if (pr) { vx = (b.x-pr.x)/0.10; vy = (b.y-pr.y)/0.10; }
+          G.threats.push({cls:b.cls, x:Math.round(b.x), y:Math.round(b.y),
+                          vx:Math.round(vx), vy:Math.round(vy), d:Math.round(d)});
+          if (d > 300) continue;
+          const closing = (vx*dx + vy*dy)/d > 40 || !pr;
+          if (!closing) continue;
+          const w = (300-d)/300;
+          const len = Math.hypot(vx,vy)||1;
+          let tx=-vy/len, ty=vx/len;
+          if (tx*dx + ty*dy < 0) { tx=-tx; ty=-ty; }
+          bx += tx * w * w * 2.6; by += ty * w * w * 2.6;
+          if (d < 260) bThreat = Math.max(bThreat, (260-d)/260);
+        }
+        G.bprev = {};
+        for (const b of G.bullets) G.bprev[b.uid] = {x:b.x, y:b.y};
+      }
+
+      // ---- 敌人统计与本体排斥 ----
       let ex=0, ey=0, nearEnemy=1e9;
       const elites = [];
       for (const e of enemies) {
@@ -541,28 +550,19 @@ MOVE_BOT_JS = r"""
         const isBoss = isBossLike(e);
         const isChal = e.isChallengeBoss;
         if (isBoss) elites.push(e);
+        if (G.god) continue;
         let k=0;
         if (isChal && d < 520) { k = 3.2 * (520-d)/520; }
-        else if (!isBoss && d < 90) { k = 0.9 * (90-d)/90; }   // 普通小怪：贴着也优先捡经验
+        else if (!isBoss && d < 90) { k = 0.9 * (90-d)/90; }
         else continue;
         ex += dx/d*k; ey += dy/d*k;
       }
-      // ---- 掉落目标（分类独立，不互相短路）----
-      // 分类依据 = 游戏内「带提示标签」的特殊掉落集合：
-      //   dropBox/dropEquipBox/dropRoleChip/dropSkillChip/dropFireJet/healPotion/pickup
-      // 优先级：宝箱(box/chest) > 稀有随机buff(磁铁pickup·火喷fireJet·血瓶healPotion·碎片chip)
-      //         > 经验(exp1~3)/金币(gold)
-      // ⚠️ 抽搐根因：玩家 moveSpeed 290~350，注入 tick 120ms -> 单帧位移 35~42 单位，
-      //   比拾取判定半径还大。贴身时每帧都会冲过头再回头 -> 原地来回摆。
-      //   对策：① 贴身死区 ② 卡住黑名单 ③ 软带降权 ④ 目标粘滞
-      const drops = find(c=>c.__classname__==='dropProp' && c.isInit !== false);
+
+      // ---- 掉落目标（宝箱 > 磁铁 > 稀有buff > 经验/金币；全类接入卡住拉黑）----
       const dropTypes = G.dropTypes = G.dropTypes || {};
-      const RE_CHEST = /box|chest/i;
-      const RE_RARE  = /pickup|magnet|firejet|fire_jet|healpotion|heal_potion|chip|buff/i;
-      const DZ = 40;                          // 贴身死区：进入即停手，交给游戏自身拾取
+      const DZ = 40;
       const nearMap = G.nearMap = G.nearMap || {};
       const skipMap = G.skipMap = G.skipMap || {};
-      // 卡住判定：贴到 70 以内 900ms 仍未消失 -> 认为该掉落捡不到，忽略 3 秒后再试
       const reachable = (type, x, y, d) => {
         const k = type + ':' + Math.round(x/60) + ',' + Math.round(y/60);
         if (skipMap[k] && now < skipMap[k]) return false;
@@ -572,34 +572,37 @@ MOVE_BOT_JS = r"""
         return true;
       };
       let cd=1e9, cx=0, cy=0;                 // 宝箱
-      let rd=1e9, rx=0, ry=0;                 // 稀有（随机buff 类）
+      let md=1e9, mx=0, my=0;                 // 磁铁（全屏吸经验，高优）
+      let rd=1e9, rx=0, ry=0;                 // 其他稀有 buff（火喷/碎片等）
       let ggD=1e9, ggx=0, ggy=0;              // 经验/金币
       for (const dr of drops) {
         const p=dr.node.worldPosition;
         const ddx=p.x-pp.x, ddy=p.y-pp.y, d=Math.hypot(ddx,ddy);
         const t = String(dr.type || (dr.node && dr.node.name) || '?');
         dropTypes[t] = (dropTypes[t]||0) + 1;
-        if (!(d > DZ)) continue;              // 贴身死区：不再推进
+        if (!(d > DZ)) continue;
         const ux = ddx/d, uy = ddy/d;
         if (RE_CHEST.test(t)) {
           if (reachable('chest', p.x, p.y, d) && d < cd) { cd=d; cx=ux; cy=uy; }
+        } else if (RE_MAGNET.test(t)) {
+          if (reachable('magnet', p.x, p.y, d) && d < md) { md=d; mx=ux; my=uy; }
+        } else if (RE_HEAL.test(t)) {
+          if (!G.god && reachable('heal', p.x, p.y, d) && d < rd) { rd=d; rx=ux; ry=uy; }
         } else if (RE_RARE.test(t)) {
           if (reachable('rare', p.x, p.y, d) && d < rd) { rd=d; rx=ux; ry=uy; }
         } else {
-          if (d < ggD) { ggD=d; ggx=ux; ggy=uy; }
+          if (reachable('exp', p.x, p.y, d) && d < ggD) { ggD=d; ggx=ux; ggy=uy; }
         }
       }
       G.chest = cd < 1e9 ? Math.round(cd) : 0;
-      G.rare  = rd < 1e9 ? Math.round(rd) : 0;
-      G.buff  = G.rare;                       // 兼容旧字段名（GUI/日志）
+      G.rare  = Math.min(md, rd) < 1e9 ? Math.round(Math.min(md, rd)) : 0;
+      G.buff  = G.rare;
       G.nearestDrop = ggD < 1e9 ? Math.round(ggD) : 0;
-      if (Object.keys(skipMap).length > 300) {  // 防内存无限增长
+      if (Object.keys(skipMap).length > 300) {
         for (const k in skipMap) if (skipMap[k] < now) delete skipMap[k];
       }
-      const hasChest = cd < 1e9, hasRare = rd < 1e9, hasExp = ggD < 1e9;
-      // 软带降权：d>=180 全速，越近权重越低（配合死区，逼近过程不飘）
-      const near = (d) => Math.min(1, d / 180);
-      // 目标粘滞：同一目标 800ms 内锁定，避免两个等距目标来回切换
+      const hasChest = cd < 1e9, hasMagnet = md < 1e9, hasRare = rd < 1e9, hasExp = ggD < 1e9;
+      const near = (d) => Math.min(1, d / 160);
       const goalDir = (type, ux, uy, d) => {
         const gx0 = pp.x + ux*d, gy0 = pp.y + uy*d;
         const prev = G.goal;
@@ -611,9 +614,9 @@ MOVE_BOT_JS = r"""
         return {ux: vx/vd, uy: vy/vd, d: vd};
       };
 
-      // ---- 精英猎杀向量：主动近身环绕输出清精英（仍受弹幕/贴脸保护优先）----
+      // ---- 精英猎杀向量（普通模式）----
       let mdx=0, mdy=0, eliteMode=false, eliteD=1e9;
-      if (elites.length && !popOpen) {
+      if (!G.god && elites.length && !popOpen) {
         let e0=null, ed=1e9;
         for (const e of elites) {
           const p=e.node.worldPosition;
@@ -622,28 +625,25 @@ MOVE_BOT_JS = r"""
         }
         if (e0) {
           eliteMode = true; eliteD = ed;
-          const rx=pp.x-e0.x, ry=pp.y-e0.y;         // 背离精英方向
-          const rd=Math.hypot(rx,ry)||1;
-          const ux=rx/rd, uy=ry/rd;                 // 径向（向外）
-          const tx=-uy, tyy=ux;                     // 切向
-          if (ed > 300)      { mdx = -ux*1.6 + tx*0.8; mdy = -uy*1.6 + tyy*0.8; } // 靠近
-          else if (ed < 170) { mdx = ux*1.8 + tx*0.6;  mdy = uy*1.8 + tyy*0.6; } // 退开
-          else               { mdx = tx*2.0 - ux*0.25; mdy = tyy*2.0 - uy*0.25; } // 环绕输出
-          if (bThreat > 0.42 || nearEnemy < 120) { mdx *= 0.3; mdy *= 0.3; }      // 紧急先撤
+          const rx=pp.x-e0.x, ry=pp.y-e0.y;
+          const rd0=Math.hypot(rx,ry)||1;
+          const ux=rx/rd0, uy=ry/rd0;
+          const tx=-uy, tyy=ux;
+          if (ed > 300)      { mdx = -ux*1.6 + tx*0.8; mdy = -uy*1.6 + tyy*0.8; }
+          else if (ed < 170) { mdx = ux*1.8 + tx*0.6;  mdy = uy*1.8 + tyy*0.6; }
+          else               { mdx = tx*2.0 - ux*0.25; mdy = tyy*2.0 - uy*0.25; }
+          if (bThreat > 0.42 || nearEnemy < 120) { mdx *= 0.3; mdy *= 0.3; }
         }
       }
       G.eliteMode = eliteMode; G.eliteD = Math.round(eliteD);
 
-      let dx, dy;
-      if (G.god && !popOpen) {
-        // ---- 无敌模式（v2）：不再无脑追小怪 ----
-        // 规则：只主动找 精英/Boss(bossLevel>0)；其余时间专心吃经验/宝箱
-        //  1) 场上有 Boss：螺旋逼近 -> 环绕输出（保持 130~240 的输出距离）
-        //  2) 无 Boss：奔向最近的经验/血瓶掉落（不限距离，优先于任何走位）
-        //  3) 宝箱永远最高优先
+      let dx=0, dy=0, closeDropD=1e9;
+      if (popOpen) {
+        dx=0; dy=0;
+      } else if (G.god) {
+        // ---- 限伤/无敌模式：流畅环绕 Boss + 分级顺路拾取（不拉偏 Boss 射程）----
         let bx2=0, by2=0, bd=1e9, bosses=0;
-        for (const e of enemies) {
-          if (!isBossLike(e)) continue;
+        for (const e of elites) {
           bosses++;
           const p = e.node.worldPosition;
           const d = Math.hypot(p.x-pp.x, p.y-pp.y)||1;
@@ -651,71 +651,92 @@ MOVE_BOT_JS = r"""
         }
         G.bosses = bosses; G.bossD = bd < 1e9 ? Math.round(bd) : 0;
         G.elites = bosses;
-        dx = 0; dy = 0;
         if (bosses) {
-          const rx = pp.x-bx2, ry = pp.y-by2, rd = Math.hypot(rx,ry)||1;
-          const ux = rx/rd, uy = ry/rd;                 // 径向（背离 Boss）
-          if (bd > 240)      { dx = -ux*1.8 - uy*0.9; dy = -uy*1.8 + ux*0.9; } // 螺旋逼近
-          else if (bd < 130) { dx =  ux*1.3 - uy*0.7;  dy =  uy*1.3 + ux*0.7; } // 稍退防推挤
-          else               { dx = -uy*1.6 - ux*0.2;  dy =  ux*1.6 - uy*0.2; } // 环绕输出
+          const rx = pp.x-bx2, ry = pp.y-by2, rd0 = Math.hypot(rx,ry)||1;
+          const ux = rx/rd0, uy = ry/rd0;
+          if (bd > 240)      { dx = -ux*1.8 - uy*0.9; dy = -uy*1.8 + ux*0.9; }
+          else if (bd < 130) { dx =  ux*1.3 - uy*0.7; dy =  uy*1.3 + ux*0.7; }
+          else               { dx = -uy*1.6 - ux*0.2; dy =  ux*1.6 - uy*0.2; }
         }
-        // 掉落物主动吃（分级 + 粘滞 + 近距衰减）：
-        //   宝箱 > 稀有随机buff(磁铁/火喷/血瓶/碎片) > 经验/金币
-        const gW = bosses ? 1.4 : 2.8;
+        const gW = bosses ? 1.0 : 2.8;
         let hunt = 'idle';
         if (hasChest) {
           const g = goalDir('chest', cx, cy, cd), k = 2.6*near(g.d);
-          dx += g.ux*k; dy += g.uy*k; hunt = 'chest';
-        } else if (hasRare && rd < 1600) {
+          dx += g.ux*k; dy += g.uy*k; hunt = 'chest'; closeDropD = g.d;
+        } else if (hasMagnet && md < 2200) {
+          const g = goalDir('magnet', mx, my, md), k = (bosses ? 2.0 : 2.8)*near(g.d);
+          dx += g.ux*k; dy += g.uy*k; hunt = 'magnet'; closeDropD = g.d;
+        } else if (hasRare && rd < (bosses ? 800 : 1600)) {
           const g = goalDir('rare', rx, ry, rd), k = gW*near(g.d);
-          dx += g.ux*k; dy += g.uy*k; hunt = 'rare';
-        } else if (hasExp && ggD < 4000) {
-          const g = goalDir('exp', ggx, ggy, ggD), k = gW*near(g.d);
-          dx += g.ux*k; dy += g.uy*k; hunt = 'exp';
+          dx += g.ux*k; dy += g.uy*k; hunt = 'rare'; closeDropD = g.d;
+        } else if (hasExp && ggD < (bosses ? 500 : 4000)) {
+          const g = goalDir('exp', ggx, ggy, ggD), k = (bosses ? 0.8 : 2.8)*near(g.d);
+          dx += g.ux*k; dy += g.uy*k; hunt = 'exp'; closeDropD = g.d;
         }
         if (bosses) hunt = 'boss+' + hunt;
         G.hunt = {enemies: enemies.length, nearest: Math.round(nearEnemy),
                   bosses: bosses, bossD: G.bossD,
                   chest: G.chest, rare: G.rare, exp: G.nearestDrop, target: hunt};
-      }
-      else if (popOpen) { dx=0; dy=0; }
-      else if (bThreat > 0.42) {
-        // 弹幕接近：侧移为主（伤害性技能必须躲）
+      } else if (bThreat > 0.42) {
         dx = bx*1.1 + ex*0.3; dy = by*1.1 + ey*0.3;
-      }
-      else if (eliteMode) {
-        // 主动猎杀精英（解锁升级）
+      } else if (eliteMode) {
         dx = mdx + ex*0.2 + bx*0.3; dy = mdy + ey*0.2 + by*0.3;
-      }
-      else if (hasChest) {
-        // 宝箱：最高优先（粘滞 + 近距衰减，避免贴身抽搐）
-        const g = goalDir('chest', cx, cy, cd);
+      } else if (hasChest) {
+        const g = goalDir('chest', cx, cy, cd); closeDropD = g.d;
         dx = g.ux*3.0*near(g.d) + ex*0.3; dy = g.uy*3.0*near(g.d) + ey*0.3;
-      }
-      else if (hasRare && rd < 1600) {
-        // 稀有随机buff（磁铁/火喷/血瓶/碎片）：专程去拿，优先级高于经验
-        const g = goalDir('rare', rx, ry, rd);
-        dx = g.ux*2.8*near(g.d) + ex*0.3 + bx*0.5;
-        dy = g.uy*2.8*near(g.d) + ey*0.3 + by*0.5;
-      }
-      else if (hasExp && ggD < 1100) {
-        // 经验/金币：优先于躲普通小怪，直接奔（近的贴脸也吃）
-        const g = goalDir('exp', ggx, ggy, ggD);
-        dx = g.ux*3.0*near(g.d) + ex*0.3 + bx*0.4;
-        dy = g.uy*3.0*near(g.d) + ey*0.3 + by*0.4;
+      } else if (hasMagnet && md < 2000) {
+        const g = goalDir('magnet', mx, my, md); closeDropD = g.d;
+        dx = g.ux*2.9*near(g.d) + ex*0.3 + bx*0.4;
+        dy = g.uy*2.9*near(g.d) + ey*0.3 + by*0.4;
+      } else if (hasRare && rd < 1600) {
+        const g = goalDir('rare', rx, ry, rd); closeDropD = g.d;
+        dx = g.ux*2.6*near(g.d) + ex*0.3 + bx*0.5;
+        dy = g.uy*2.6*near(g.d) + ey*0.3 + by*0.5;
+      } else if (hasExp && ggD < 1100) {
+        const g = goalDir('exp', ggx, ggy, ggD); closeDropD = g.d;
+        dx = g.ux*2.8*near(g.d) + ex*0.3 + bx*0.4;
+        dy = g.uy*2.8*near(g.d) + ey*0.3 + by*0.4;
       } else {
-        // 无目标：被大群围(<90)才轻规避，否则等待
         dx = ex + bx; dy = ey + by;
       }
-      const m=Math.hypot(dx,dy);
-      if (m>0.001) { G.dir.x=dx/m; G.dir.y=dy/m; } else { G.dir.x=0; G.dir.y=0; }
+
+      // ---- 类真人摇杆平滑（EMA 惯性转向 + 近点柔和收速，彻底消除原地抽搐）----
+      const m = Math.hypot(dx, dy);
+      if (m > 0.001 && !popOpen) {
+        const tx = dx / m, ty = dy / m;
+        // 紧急避弹时响应更快(alpha=0.65)，日常走位平滑转向(alpha=0.38)
+        const alpha = (!G.god && bThreat > 0.42) ? 0.65 : 0.38;
+        const sx = G.smooth.x * (1 - alpha) + tx * alpha;
+        const sy = G.smooth.y * (1 - alpha) + ty * alpha;
+        const sm = Math.hypot(sx, sy);
+        if (sm > 0.001) {
+          G.smooth.x = sx / sm;
+          G.smooth.y = sy / sm;
+        } else {
+          G.smooth.x = tx;
+          G.smooth.y = ty;
+        }
+        // 仅追逐贴身掉落且无Boss/紧急弹幕时按距离柔和减速，防止冲过头折返
+        let speedScale = 1.0;
+        if (!G.bosses && bThreat <= 0.42 && closeDropD < 100) {
+          speedScale = Math.max(0.35, Math.min(1.0, closeDropD / 95));
+        }
+        G.dir.x = G.smooth.x * speedScale;
+        G.dir.y = G.smooth.y * speedScale;
+      } else {
+        G.smooth.x *= 0.5;
+        G.smooth.y *= 0.5;
+        if (Math.hypot(G.smooth.x, G.smooth.y) < 0.05) { G.smooth.x = 0; G.smooth.y = 0; }
+        G.dir.x = 0;
+        G.dir.y = 0;
+      }
       if (f.keyboardInput) { f.keyboardInput.dir.x=G.dir.x; f.keyboardInput.dir.y=G.dir.y; }
       G.enemies=enemies.length; G.nearest=Math.round(nearEnemy);
       G.minute=f.minute;
       G.battleId=f.launchData && f.launchData.battleId;
       G.leftReviveNum=f.launchData && f.launchData.leftReviveNum;
     } catch(e) { G.err=String(e).slice(0,120); }
-  }, 120);
+  }, 60);
   return 'ok';
 }
 """
@@ -2755,10 +2776,19 @@ class MagicKnightBot(StrategyMixin):
         except Exception:
             pass
 
+    def _strategy_display_label(self):
+        if self.global_strategy == "weekly_perm_optimal":
+            return "成就双修(全托管)"
+        if self.active_skill_strategy == "weekly_perm_optimal":
+            return "周成就+永久接力"
+        if self.active_skill_strategy == "weekly_achievement":
+            return "周成就优先"
+        return "默认策略"
+
     def run_battle(self, idx):
         log("=== 第 %d 局 ===" % idx)
         mode_lbl = "无敌" if self.god else ("限伤" if self.limit_dmg else "常规躲避")
-        strat_lbl = "周成就优先" if self.active_skill_strategy == "weekly_achievement" else "默认策略"
+        strat_lbl = self._strategy_display_label()
         init_cfg_lbl = " · ".join((mode_lbl, strat_lbl))
         log_summary("第 %d 局对局开始（配置：%s）" % (idx, init_cfg_lbl))
         tsname = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -3021,7 +3051,7 @@ class MagicKnightBot(StrategyMixin):
             except Exception:
                 pass
         mode_lbl = "无敌" if self.god else ("限伤" if self.limit_dmg else "常规躲避")
-        strat_lbl = "周成就优先" if self.active_skill_strategy == "weekly_achievement" else "默认策略"
+        strat_lbl = self._strategy_display_label()
         stage_lbl = ("第%s关" % st.get("stage")) if st.get("stage") else ""
         cfg_lbl = " · ".join(x for x in (mode_lbl, strat_lbl, stage_lbl) if x)
         record_battle_stats(
