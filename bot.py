@@ -14,7 +14,7 @@
 用法：
   python bot.py                    # 默认挂机，直到手动 Ctrl+C 或免费次数用尽
   python bot.py --rounds 3         # 只打 3 局
-  python bot.py --rid 2561707      # 指定房间号
+  python bot.py --rid 84452        # 指定房间号
   python bot.py --no-move          # 只开局不走位（对照用）
   python bot.py --god              # 无敌模式（真实免伤，血条不掉）
 """
@@ -23,6 +23,8 @@ import re
 import sys
 import json
 import time
+import threading
+import traceback
 import random
 import shutil
 import argparse
@@ -52,6 +54,743 @@ DATA_DIR = APP_DIR if _writable(APP_DIR) else os.path.join(
     os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "MagicKnight")
 PROFILE = os.path.join(DATA_DIR, "chrome_profile")
 LOGDIR = os.path.join(DATA_DIR, "logs")
+
+
+import threading
+_DRIVER_LOCK = threading.Lock()
+
+
+def ensure_playwright_driver():
+    """打包版首次启动时按需解压 LZMA 压缩的 Playwright 驱动至 DATA_DIR/_pw_driver"""
+    if not IS_FROZEN:
+        return
+    meipass = getattr(sys, "_MEIPASS", None)
+    if not meipass:
+        return
+    arc_path = os.path.join(meipass, "driver.tar.xz")
+    if not os.path.isfile(arc_path):
+        return
+
+    import tarfile
+    import lzma
+    import playwright._impl._driver as pw_drv
+    import playwright._impl.transport as pw_tr
+
+    with _DRIVER_LOCK:
+        cur_tag = "%d" % os.path.getsize(arc_path)
+        drv_dir = os.path.join(DATA_DIR, "_pw_driver_%s" % cur_tag)
+        node_exe = os.path.join(drv_dir, "node.exe")
+        cli_js = os.path.join(drv_dir, "package", "cli.js")
+        tag_file = os.path.join(drv_dir, ".ready_tag")
+
+        ready = (
+            os.path.isfile(node_exe)
+            and os.path.isfile(cli_js)
+            and os.path.isfile(tag_file)
+        )
+        if not ready:
+            tmp_dir = os.path.join(DATA_DIR, "_pw_driver_tmp_%d" % os.getpid())
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            os.makedirs(tmp_dir, exist_ok=True)
+            with lzma.open(arc_path, "rb") as xf:
+                with tarfile.open(fileobj=xf, mode="r:*") as tf:
+                    tf.extractall(tmp_dir)
+            with open(os.path.join(tmp_dir, ".ready_tag"), "w", encoding="utf-8") as tf:
+                tf.write(cur_tag)
+            try:
+                if os.path.isdir(drv_dir):
+                    shutil.rmtree(drv_dir, ignore_errors=True)
+                os.replace(tmp_dir, drv_dir)
+            except OSError:
+                os.makedirs(drv_dir, exist_ok=True)
+                shutil.copytree(tmp_dir, drv_dir, dirs_exist_ok=True)
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        os.environ["PLAYWRIGHT_NODEJS_PATH"] = node_exe
+        pw_drv.compute_driver_executable = lambda: (node_exe, cli_js)
+        pw_tr.compute_driver_executable = lambda: (node_exe, cli_js)
+CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+STATS_FILE = os.path.join(DATA_DIR, "daily_stats.json")
+DEFAULT_RID = 84452
+DEFAULT_SKILL_STRATEGY = "default"       # default | weekly_achievement
+DEFAULT_HERO_STRATEGY = "default"        # default | achievement_priority
+DEFAULT_COMBAT_MODE = "limit_dmg"        # limit_dmg | god
+DEFAULT_AUTO_CLAIM_DAILY = True
+DEFAULT_AUTO_CLAIM_ACH = True
+DEFAULT_ROUND_MODE = "unlimited_free"    # unlimited_coin | unlimited_free | custom
+DEFAULT_CUSTOM_ROUNDS = 1
+DEFAULT_GAP_MIN = 1.0                    # 局间随机间隔下限（分钟）
+DEFAULT_GAP_MAX = 3.0                    # 局间随机间隔上限（分钟）
+DEFAULT_PLAY_MIN = 40.0                  # 连续对局时长下限（分钟）
+DEFAULT_PLAY_MAX = 60.0                  # 连续对局时长上限（分钟）
+DEFAULT_REST_MIN = 5.0                   # 休息时长下限（分钟）
+DEFAULT_REST_MAX = 20.0                  # 休息时长上限（分钟）
+DEFAULT_THEME_MODE = "light"             # dark | light（默认浅色模式）
+AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
+
+
+def load_config():
+    """读取本地持久化配置（DATA_DIR/config.json）"""
+    try:
+        if os.path.isfile(CONFIG_FILE):
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+    except Exception:
+        pass
+    return {}
+
+
+def save_config(cfg):
+    """写入本地持久化配置（DATA_DIR/config.json）"""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
+
+
+def get_saved_rid():
+    """读取本地已保存的用户自定义房间号；无记录或无效时返回空串"""
+    raw = str(load_config().get("rid") or "").strip()
+    return raw if (raw.isdigit() and int(raw) > 0) else ""
+
+
+def save_rid(rid):
+    """保存或重置本地房间号记忆（传入空串/None 表示清空并恢复默认）"""
+    cfg = load_config()
+    val = str(rid or "").strip()
+    if val and val.isdigit() and int(val) > 0:
+        cfg["rid"] = val
+    else:
+        cfg.pop("rid", None)
+    return save_config(cfg)
+
+
+def get_saved_skill_strategy():
+    """读取本地保存的技能选择策略（默认 'default'）"""
+    val = str(load_config().get("skill_strategy") or "").strip()
+    return val if val in ("default", "weekly_achievement") else DEFAULT_SKILL_STRATEGY
+
+
+def save_skill_strategy(strategy):
+    """持久化技能选择策略"""
+    cfg = load_config()
+    cfg["skill_strategy"] = strategy if strategy in ("default", "weekly_achievement") else DEFAULT_SKILL_STRATEGY
+    return save_config(cfg)
+
+
+def get_saved_hero_strategy():
+    """读取本地保存的英雄选择策略（默认 'default'）"""
+    val = str(load_config().get("hero_strategy") or "").strip()
+    return val if val in ("default", "achievement_priority") else DEFAULT_HERO_STRATEGY
+
+
+def save_hero_strategy(strategy):
+    """持久化英雄选择策略（default | achievement_priority）"""
+    cfg = load_config()
+    cfg["hero_strategy"] = strategy if strategy in ("default", "achievement_priority") else DEFAULT_HERO_STRATEGY
+    return save_config(cfg)
+
+
+def get_saved_combat_mode():
+    """读取本地保存的战斗模式（默认 'limit_dmg'）"""
+    val = str(load_config().get("combat_mode") or "").strip()
+    return val if val in ("limit_dmg", "god") else DEFAULT_COMBAT_MODE
+
+
+def save_combat_mode(mode):
+    """持久化战斗模式（limit_dmg | god）"""
+    cfg = load_config()
+    cfg["combat_mode"] = mode if mode in ("limit_dmg", "god") else DEFAULT_COMBAT_MODE
+    return save_config(cfg)
+
+
+def get_saved_auto_claim_daily():
+    """读取本地保存的「自动领取每日任务奖励」开关（默认 True）"""
+    val = load_config().get("auto_claim_daily")
+    return bool(val) if isinstance(val, bool) else DEFAULT_AUTO_CLAIM_DAILY
+
+
+def save_auto_claim_daily(enabled):
+    """持久化「自动领取每日任务奖励」开关"""
+    cfg = load_config()
+    cfg["auto_claim_daily"] = bool(enabled)
+    return save_config(cfg)
+
+
+def get_saved_auto_claim_ach():
+    """读取本地保存的「自动领取图鉴奖励」开关（默认 True）"""
+    val = load_config().get("auto_claim_ach")
+    return bool(val) if isinstance(val, bool) else DEFAULT_AUTO_CLAIM_ACH
+
+
+def save_auto_claim_ach(enabled):
+    """持久化「自动领取图鉴奖励」开关"""
+    cfg = load_config()
+    cfg["auto_claim_ach"] = bool(enabled)
+    return save_config(cfg)
+
+
+def get_saved_gap():
+    """读取本地保存的局间随机间隔 (gap_min, gap_max) 字符串（单位：分钟），无记录返回 ('1', '3')"""
+    cfg = load_config()
+    if "gap_min_val" in cfg or "gap_max_val" in cfg:
+        lo = str(cfg.get("gap_min_val") or "0").strip()
+        hi = str(cfg.get("gap_max_val") or "0").strip()
+        return lo, hi
+    return str(int(DEFAULT_GAP_MIN)), str(int(DEFAULT_GAP_MAX))
+
+
+def save_gap(gap_min, gap_max):
+    """持久化局间随机间隔（单位：分钟）"""
+    cfg = load_config()
+    lo = str(gap_min if gap_min is not None else "").strip()
+    hi = str(gap_max if gap_max is not None else "").strip()
+    cfg["gap_min_val"] = lo if lo else "0"
+    cfg["gap_max_val"] = hi if hi else "0"
+    cfg.pop("gap_sec_min", None)
+    cfg.pop("gap_sec_max", None)
+    cfg.pop("gap_min", None)
+    cfg.pop("gap_max", None)
+    return save_config(cfg)
+
+
+def _get_saved_range(key_min, key_max, def_min, def_max):
+    cfg = load_config()
+    if key_min in cfg or key_max in cfg:
+        lo = str(cfg.get(key_min) or "0").strip()
+        hi = str(cfg.get(key_max) or "0").strip()
+        return lo, hi
+    return str(int(def_min)), str(int(def_max))
+
+
+def _save_range(key_min, key_max, val_min, val_max):
+    cfg = load_config()
+    lo = str(val_min if val_min is not None else "").strip()
+    hi = str(val_max if val_max is not None else "").strip()
+    cfg[key_min] = lo if lo else "0"
+    cfg[key_max] = hi if hi else "0"
+    return save_config(cfg)
+
+
+def get_saved_play_duration():
+    """读取连续对局时长随机区间（单位：分钟），默认 ('40', '60')"""
+    return _get_saved_range("play_min", "play_max", DEFAULT_PLAY_MIN, DEFAULT_PLAY_MAX)
+
+
+def save_play_duration(play_min, play_max):
+    """持久化连续对局时长随机区间（单位：分钟）"""
+    return _save_range("play_min", "play_max", play_min, play_max)
+
+
+def get_saved_rest_duration():
+    """读取休息时长随机区间（单位：分钟），默认 ('5', '20')"""
+    return _get_saved_range("rest_min", "rest_max", DEFAULT_REST_MIN, DEFAULT_REST_MAX)
+
+
+def save_rest_duration(rest_min, rest_max):
+    """持久化休息时长随机区间（单位：分钟）"""
+    return _save_range("rest_min", "rest_max", rest_min, rest_max)
+
+
+def get_saved_round_mode():
+    """读取本地保存的局数模式（unlimited_free | custom），旧配置 unlimited_coin 自动迁移为 unlimited_free"""
+    val = str(load_config().get("round_mode") or "").strip()
+    return val if val in ("unlimited_free", "custom") else DEFAULT_ROUND_MODE
+
+
+def save_round_mode(mode):
+    """持久化局数模式"""
+    cfg = load_config()
+    cfg["round_mode"] = mode if mode in ("unlimited_free", "custom") else DEFAULT_ROUND_MODE
+    return save_config(cfg)
+
+
+def get_saved_theme_mode():
+    """读取本地保存的界面主题（dark | light）"""
+    val = str(load_config().get("theme") or "").strip()
+    return val if val in ("dark", "light") else DEFAULT_THEME_MODE
+
+
+def save_theme_mode(mode):
+    """持久化界面主题"""
+    cfg = load_config()
+    cfg["theme"] = mode if mode in ("dark", "light") else DEFAULT_THEME_MODE
+    return save_config(cfg)
+
+
+def get_avatar_path(uid):
+    """返回本地已缓存的圆形头像 PNG 路径，不存在则返回 None"""
+    uid_s = str(uid or "").strip()
+    if not uid_s or uid_s == "default":
+        return None
+    p = os.path.join(AVATAR_DIR, f"{uid_s}.png")
+    return p if os.path.isfile(p) else None
+
+
+def _save_circle_avatar_png(src_path, dst_path, size=38):
+    """使用 Windows GDI+ 将任意头像图片裁剪缩放为透明底圆形 PNG（零第三方依赖）"""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    gdip = ctypes.windll.gdiplus
+
+    class GdiplusStartupInput(ctypes.Structure):
+        _fields_ = [
+            ("GdiplusVersion", ctypes.c_uint32),
+            ("DebugEventCallback", ctypes.c_void_p),
+            ("SuppressBackgroundThread", ctypes.c_int),
+            ("SuppressExternalCodecs", ctypes.c_int),
+        ]
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16),
+                    ("Data3", ctypes.c_uint16), ("Data4", ctypes.c_uint8 * 8)]
+
+    png_clsid = GUID(0x557CF406, 0x1A04, 0x11D3, (ctypes.c_uint8 * 8)(0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E))
+    token = ctypes.c_ulonglong()
+    si = GdiplusStartupInput(1, None, 0, 0)
+    if gdip.GdiplusStartup(ctypes.byref(token), ctypes.byref(si), None) != 0:
+        return False
+    src_img = ctypes.c_void_p()
+    dst_bmp = ctypes.c_void_p()
+    gfx = ctypes.c_void_p()
+    path = ctypes.c_void_p()
+    try:
+        if gdip.GdipLoadImageFromFile(ctypes.c_wchar_p(src_path), ctypes.byref(src_img)) != 0:
+            return False
+        if gdip.GdipCreateBitmapFromScan0(size, size, 0, 0x26200A, None, ctypes.byref(dst_bmp)) != 0:
+            return False
+        if gdip.GdipGetImageGraphicsContext(dst_bmp, ctypes.byref(gfx)) != 0:
+            return False
+        gdip.GdipGraphicsClear(gfx, ctypes.c_uint32(0x00000000))
+        gdip.GdipSetSmoothingMode(gfx, 4)
+        gdip.GdipSetInterpolationMode(gfx, 7)
+        gdip.GdipCreatePath(0, ctypes.byref(path))
+        gdip.GdipAddPathEllipse(path, ctypes.c_float(0.5), ctypes.c_float(0.5),
+                                ctypes.c_float(size - 1.0), ctypes.c_float(size - 1.0))
+        gdip.GdipSetClipPath(gfx, path, 0)
+        gdip.GdipDrawImageRectI(gfx, src_img, 0, 0, size, size)
+        return gdip.GdipSaveImageToFile(dst_bmp, ctypes.c_wchar_p(dst_path), ctypes.byref(png_clsid), None) == 0
+    finally:
+        if path:
+            gdip.GdipDeletePath(path)
+        if gfx:
+            gdip.GdipDeleteGraphics(gfx)
+        if dst_bmp:
+            gdip.GdipDisposeImage(dst_bmp)
+        if src_img:
+            gdip.GdipDisposeImage(src_img)
+        gdip.GdiplusShutdown(token)
+
+
+def fetch_and_save_avatar(uid, avt_url):
+    """下载斗鱼用户头像并持久化为圆形 PNG 到 DATA_DIR/avatars/<uid>.png"""
+    uid_s = str(uid or "").strip()
+    url_s = str(avt_url or "").strip()
+    if not uid_s or uid_s == "default" or not url_s.startswith("http"):
+        return None
+    try:
+        os.makedirs(AVATAR_DIR, exist_ok=True)
+        dst_png = os.path.join(AVATAR_DIR, f"{uid_s}.png")
+        url_tag = os.path.join(AVATAR_DIR, f"{uid_s}.url")
+        if os.path.isfile(dst_png) and os.path.isfile(url_tag):
+            with open(url_tag, "r", encoding="utf-8") as uf:
+                if uf.read().strip() == url_s:
+                    return dst_png
+        import urllib.request
+        raw_path = os.path.join(AVATAR_DIR, f"{uid_s}.raw.jpg")
+        req = urllib.request.Request(url_s, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp, open(raw_path, "wb") as rf:
+            rf.write(resp.read())
+        tmp_png = os.path.join(AVATAR_DIR, f"{uid_s}.tmp.png")
+        if _save_circle_avatar_png(raw_path, tmp_png, size=38):
+            os.replace(tmp_png, dst_png)
+            with open(url_tag, "w", encoding="utf-8") as uf:
+                uf.write(url_s)
+        try:
+            os.remove(raw_path)
+        except Exception:
+            pass
+        if os.path.isfile(dst_png):
+            _notify_stats_changed()
+            return dst_png
+    except Exception:
+        pass
+    return None
+
+
+def get_saved_custom_rounds():
+    """读取本地保存的自定义局数（正整数；无记录或无效返回空串，由 UI 占位符回退为 1）"""
+    raw = str(load_config().get("custom_rounds") or "").strip()
+    return raw if (raw.isdigit() and int(raw) >= 1) else ""
+
+
+def save_custom_rounds(val):
+    """持久化自定义局数（正整数，空串表示清空并回退默认 1）"""
+    cfg = load_config()
+    s = str(val or "").strip()
+    if s.isdigit() and int(s) >= 1:
+        cfg["custom_rounds"] = str(int(s))
+    else:
+        cfg.pop("custom_rounds", None)
+    return save_config(cfg)
+
+
+# ---------------- 今日收益与对局数据统计（账号隔离 + 跨日重置） ----------------
+_STATS_SINKS = []
+
+
+def add_stats_sink(fn):
+    if fn not in _STATS_SINKS:
+        _STATS_SINKS.append(fn)
+
+
+def _notify_stats_changed():
+    for fn in list(_STATS_SINKS):
+        try:
+            fn()
+        except Exception:
+            pass
+
+
+_STATS_LOCK = threading.RLock()
+
+REWARD_NAME_ALIASES = {
+    "金币": "骑士币",
+    "骑士币": "骑士币",
+    "英雄碎片": "英雄碎片",
+    "碎片": "英雄碎片",
+    "装备宝箱": "装备宝箱",
+    "宝箱": "装备宝箱",
+    "陪伴印章": "陪伴印章",
+    "印章": "陪伴印章",
+    "鱼丸": "鱼丸",
+    "个人额...": "个人额外亲密度buff",
+    "个人额…": "个人额外亲密度buff",
+    "个人额度": "个人额外亲密度buff",
+    "个人额外亲密度": "个人额外亲密度buff",
+    "个人额外亲密度buff": "个人额外亲密度buff",
+}
+
+
+def _norm_reward_num(val):
+    """规范化奖励数量：排除布尔/NaN/Inf，整数保留 int，小数保留最多 2 位小数"""
+    import math
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        raw = float(val)
+    except Exception:
+        return 0
+    if not math.isfinite(raw):
+        return 0
+    f = round(raw, 2)
+    if f <= 0:
+        return 0
+    return int(f) if f.is_integer() else f
+
+
+def normalize_reward_name(name):
+    """奖励名称归一化：统一别名（如 金币 -> 骑士币）并清理多余空白"""
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    return REWARD_NAME_ALIASES.get(s, s)
+
+
+def _today_str():
+    return datetime.datetime.now().strftime("%Y-%m-%d")
+
+
+def _load_stats_raw():
+    try:
+        if os.path.isfile(STATS_FILE):
+            with open(STATS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+    except Exception:
+        pass
+    return {"last_account": {"uid": "default", "nn": "未登录账号"}, "accounts": {}}
+
+
+def _save_stats_raw(data):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp_path = STATS_FILE + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, STATS_FILE)
+        return True
+    except Exception:
+        return False
+
+
+def _ensure_today_account(data, uid, nn=""):
+    """确保指定账号处于今日统计周期；若跨日则归档旧数据并重置当日统计"""
+    today = _today_str()
+    uid_key = str(uid or "default").strip() or "default"
+    accounts = data.setdefault("accounts", {})
+    acc = accounts.get(uid_key)
+    if acc and acc.get("date") != today:
+        # 跨日自动归档旧数据到 logs/stats_archive_<date>.jsonl
+        try:
+            os.makedirs(LOGDIR, exist_ok=True)
+            arc_file = os.path.join(LOGDIR, "stats_archive_%s.jsonl" % acc.get("date", "old"))
+            with open(arc_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"uid": uid_key, **acc}, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+        acc = None
+    if not acc:
+        acc = {
+            "date": today,
+            "nn": nn or (accounts.get(uid_key) or {}).get("nn") or uid_key,
+            "battles": [],
+            "rewards_by_source": {"battle": {}, "daily_task": {}, "achievement": {}},
+        }
+        accounts[uid_key] = acc
+    elif nn:
+        acc["nn"] = nn
+    return uid_key, acc
+
+
+def set_current_account(uid, nn=""):
+    """更新当前登录账号信息并检查跨日状态"""
+    uid_key = str(uid or "").strip()
+    if not uid_key:
+        return
+    with _STATS_LOCK:
+        data = _load_stats_raw()
+        _, acc = _ensure_today_account(data, uid_key, nn=nn)
+        data["last_account"] = {"uid": uid_key, "nn": acc.get("nn") or uid_key}
+        _save_stats_raw(data)
+    _notify_stats_changed()
+
+
+def _build_stats_view(uid_key, acc, is_today=True):
+    rbs = acc.get("rewards_by_source") or {}
+    battle_r = {}
+    daily_r = {}
+    ach_r = {}
+    _merge_rewards(battle_r, rbs.get("battle"))
+    _merge_rewards(daily_r, rbs.get("daily_task"))
+    _merge_rewards(ach_r, rbs.get("achievement"))
+    total_r = {}
+    for src_dict in (battle_r, daily_r, ach_r):
+        _merge_rewards(total_r, src_dict)
+    norm_battles = []
+    for b in (acc.get("battles") or []):
+        nb = dict(b)
+        cr = {}
+        _merge_rewards(cr, b.get("rewards"))
+        nb["rewards"] = cr
+        norm_battles.append(nb)
+    return {
+        "uid": uid_key,
+        "nn": acc.get("nn") or uid_key,
+        "date": acc.get("date"),
+        "is_today": bool(is_today),
+        "battle_count": len(norm_battles),
+        "battles": norm_battles,
+        "rewards_total": total_r,
+        "rewards_by_source": {
+            "battle": battle_r,
+            "daily_task": daily_r,
+            "achievement": ach_r,
+        },
+    }
+
+
+def get_current_account_stats(uid=None):
+    """获取当前（或指定）账号的今日完整统计数据，自动处理跨日重置"""
+    with _STATS_LOCK:
+        data = _load_stats_raw()
+        last_acc = data.get("last_account") or {}
+        uid_key = str(uid or last_acc.get("uid") or "default")
+        nn = last_acc.get("nn") or ("未登录账号" if uid_key == "default" else uid_key)
+        uid_key, acc = _ensure_today_account(data, uid_key, nn=nn)
+        _save_stats_raw(data)
+        return _build_stats_view(uid_key, acc, is_today=True)
+
+
+def get_available_stats_dates(uid=None):
+    """获取当前（或指定）账号可查看的统计日期列表（按倒序排列，始终包含今日）"""
+    today = _today_str()
+    dates = {today}
+    with _STATS_LOCK:
+        data = _load_stats_raw()
+        last_acc = data.get("last_account") or {}
+        uid_key = str(uid or last_acc.get("uid") or "default")
+        nn = last_acc.get("nn") or ("未登录账号" if uid_key == "default" else uid_key)
+        uid_key, _ = _ensure_today_account(data, uid_key, nn=nn)
+        _save_stats_raw(data)
+        try:
+            if os.path.isdir(LOGDIR):
+                for fn in os.listdir(LOGDIR):
+                    m = re.match(r"^stats_archive_(\d{4}-\d{2}-\d{2})\.jsonl$", fn)
+                    if not m:
+                        continue
+                    d_str = m.group(1)
+                    p = os.path.join(LOGDIR, fn)
+                    try:
+                        with open(p, "r", encoding="utf-8") as f:
+                            for line in f:
+                                line = line.strip()
+                                if not line:
+                                    continue
+                                rec = json.loads(line)
+                                if str(rec.get("uid") or "default") == uid_key:
+                                    dates.add(d_str)
+                                    break
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+    return sorted(dates, reverse=True)
+
+
+def get_account_stats_by_date(date_str=None, uid=None):
+    """按日期获取统计数据；若为今日或空则实时返回当日统计，否则从归档读取并合并"""
+    today = _today_str()
+    d_str = str(date_str or "").strip() or today
+    if d_str == today:
+        return get_current_account_stats(uid=uid)
+    with _STATS_LOCK:
+        data = _load_stats_raw()
+        last_acc = data.get("last_account") or {}
+        uid_key = str(uid or last_acc.get("uid") or "default")
+        nn = last_acc.get("nn") or ("未登录账号" if uid_key == "default" else uid_key)
+        merged_acc = {
+            "date": d_str,
+            "nn": nn,
+            "battles": [],
+            "rewards_by_source": {"battle": {}, "daily_task": {}, "achievement": {}},
+        }
+        arc_file = os.path.join(LOGDIR, "stats_archive_%s.jsonl" % d_str)
+        if os.path.isfile(arc_file):
+            try:
+                with open(arc_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        rec = json.loads(line)
+                        if str(rec.get("uid") or "default") != uid_key:
+                            continue
+                        if rec.get("nn"):
+                            merged_acc["nn"] = rec.get("nn")
+                        merged_acc["battles"].extend(rec.get("battles") or [])
+                        rbs = rec.get("rewards_by_source") or {}
+                        for src_k in ("battle", "daily_task", "achievement"):
+                            _merge_rewards(merged_acc["rewards_by_source"][src_k], rbs.get(src_k))
+            except Exception:
+                pass
+        return _build_stats_view(uid_key, merged_acc, is_today=False)
+
+
+def _merge_rewards(dst, src):
+    for k, v in (src or {}).items():
+        name = normalize_reward_name(k)
+        try:
+            amt = _norm_reward_num(v)
+        except Exception:
+            continue
+        if name and amt > 0:
+            dst[name] = _norm_reward_num((dst.get(name, 0) or 0) + amt)
+
+
+def format_rewards(rewards_dict):
+    """将奖励字典格式化为可读字符串，如 '骑士币 ×500, 个人额外亲密度 ×0.4'"""
+    norm = {}
+    _merge_rewards(norm, rewards_dict)
+    items = [(k, _norm_reward_num(v)) for k, v in norm.items() if _norm_reward_num(v) > 0]
+    if not items:
+        return "无"
+    return ", ".join("%s ×%s" % (k, ("%d" % v if isinstance(v, int) else "%g" % v)) for k, v in items)
+
+
+def record_battle_stats(uid, nn, start_ts, duration_sec, config_label, rewards=None, victory=False):
+    """Hook A：记录单局对局明细并累加对局结算奖励"""
+    with _STATS_LOCK:
+        data = _load_stats_raw()
+        uid_key, acc = _ensure_today_account(data, uid or (data.get("last_account") or {}).get("uid"), nn=nn)
+        if uid_key != "default":
+            data["last_account"] = {"uid": uid_key, "nn": acc.get("nn") or uid_key}
+        clean_rewards = {}
+        _merge_rewards(clean_rewards, rewards)
+        start_str = datetime.datetime.fromtimestamp(start_ts).strftime("%H:%M:%S")
+        acc.setdefault("battles", []).append({
+            "start_time": start_str,
+            "duration_sec": max(0, int(round(duration_sec))),
+            "config": str(config_label or "默认配置"),
+            "rewards": clean_rewards,
+            "victory": bool(victory),
+        })
+        rbs = acc.setdefault("rewards_by_source", {"battle": {}, "daily_task": {}, "achievement": {}})
+        _merge_rewards(rbs.setdefault("battle", {}), clean_rewards)
+        _save_stats_raw(data)
+    _notify_stats_changed()
+
+
+def record_source_rewards(uid, nn, source, rewards):
+    """Hook B/C：累加每日任务(daily_task)或图鉴(achievement)来源的奖励"""
+    if source not in ("battle", "daily_task", "achievement") or not rewards:
+        return
+    with _STATS_LOCK:
+        data = _load_stats_raw()
+        uid_key, acc = _ensure_today_account(data, uid or (data.get("last_account") or {}).get("uid"), nn=nn)
+        if uid_key != "default":
+            data["last_account"] = {"uid": uid_key, "nn": acc.get("nn") or uid_key}
+        rbs = acc.setdefault("rewards_by_source", {"battle": {}, "daily_task": {}, "achievement": {}})
+        _merge_rewards(rbs.setdefault(source, {}), rewards)
+        _save_stats_raw(data)
+    _notify_stats_changed()
+
+
+def verify_room(rid, timeout=8):
+    """调用斗鱼公开接口核验直播间是否存在且状态正常。
+
+    返回 (ok: bool, detail: str)：通过时 detail 为房间标题（可能为空），失败时为错误原因。
+    """
+    import urllib.request
+    import urllib.error
+
+    s = str(rid or "").strip()
+    if not s or not s.isdigit() or int(s) <= 0:
+        return False, "房间号格式无效，请输入纯数字房间号"
+    url = "https://open.douyucdn.cn/api/RoomApi/room/%s" % s
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+    )
+    log("[网络请求] GET %s (timeout=%ss)" % (url, timeout))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status_code = getattr(resp, "status", 200)
+            raw = resp.read().decode("utf-8", "ignore")
+        j = json.loads(raw)
+        err_code = j.get("error") if isinstance(j, dict) else None
+        log("[网络响应] %s -> HTTP=%s error=%s len=%d" % (url, status_code, err_code, len(raw)))
+        if not isinstance(j, dict) or err_code != 0 or not isinstance(j.get("data"), dict):
+            return False, "直播间不存在或状态异常，请检查房间号（%s）" % s
+        data = j["data"]
+        if not data.get("room_id"):
+            return False, "直播间不存在，请检查房间号（%s）" % s
+        return True, str(data.get("room_name") or "").strip()
+    except urllib.error.HTTPError as e:
+        log("[网络异常] GET %s -> HTTP %s: %s" % (url, e.code, e))
+        if e.code == 404:
+            return False, "直播间不存在，请检查房间号（%s）" % s
+        return False, "直播间核验失败（HTTP %s），请稍后重试" % e.code
+    except Exception as e:
+        log("[网络异常] GET %s -> %s\n%s" % (url, e, traceback.format_exc().strip()))
+        return False, "直播间核验失败（网络异常：%s）" % str(e)[:60]
 
 
 def portable_marks(exe):
@@ -152,8 +891,90 @@ def find_chrome():
 CHROME = find_chrome()
 
 
-def launch_persistent(pw, user_data_dir, headless=False, viewport=(1500, 940)):
-    """按候选顺序启动持久化浏览器，返回 (ctx, exe)。
+DESKTOP_WINDOW_SIZE = (516, 890)
+DESKTOP_VIEWPORT = (500, 795)
+DESKTOP_DEVICE_SCALE_FACTOR = 1
+
+
+def get_canvas_box(page, selector="canvas"):
+    """定位游戏主 <canvas>（或主容器）的 boundingBox，失败时回退至当前视口尺寸。"""
+    try:
+        loc = page.locator(selector).first
+        box = loc.bounding_box()
+        if box and box.get("width", 0) > 10 and box.get("height", 0) > 10:
+            return box
+    except Exception:
+        pass
+    vp = getattr(page, "viewport_size", None) or {
+        "width": DESKTOP_VIEWPORT[0],
+        "height": DESKTOP_VIEWPORT[1],
+    }
+    return {"x": 0.0, "y": 0.0, "width": float(vp["width"]), "height": float(vp["height"])}
+
+
+def canvas_ratio_to_px(page, x_ratio, y_ratio, selector="canvas"):
+    """将游戏画面内部相对比例 (0.0~1.0) 映射为桌面端页面绝对像素坐标（自动叠加 Canvas 左上角偏移）。"""
+    box = get_canvas_box(page, selector=selector)
+    xr = max(0.0, min(1.0, float(x_ratio)))
+    yr = max(0.0, min(1.0, float(y_ratio)))
+    px = box["x"] + box["width"] * xr
+    py = box["y"] + box["height"] * yr
+    return round(px, 1), round(py, 1)
+
+
+def click_canvas_ratio(page, x_ratio, y_ratio, selector="canvas"):
+    """基于游戏 <canvas> boundingBox() 相对比例执行桌面端鼠标点击。"""
+    px, py = canvas_ratio_to_px(page, x_ratio, y_ratio, selector=selector)
+    page.mouse.click(px, py)
+    return px, py
+
+
+def drag_canvas_ratio(page, x1_ratio, y1_ratio, x2_ratio, y2_ratio, steps=12, selector="canvas"):
+    """基于游戏 <canvas> boundingBox() 相对比例执行桌面端鼠标拖拽/滑动。"""
+    x1, y1 = canvas_ratio_to_px(page, x1_ratio, y1_ratio, selector=selector)
+    x2, y2 = canvas_ratio_to_px(page, x2_ratio, y2_ratio, selector=selector)
+    page.mouse.move(x1, y1)
+    page.mouse.down()
+    page.mouse.move(x2, y2, steps=max(2, int(steps)))
+    page.mouse.up()
+    return (x1, y1), (x2, y2)
+
+
+def fit_desktop_viewport(page):
+    """消除桌面端窄窗口下多余的横向滚动条，并返回页面与 Canvas 布局校验信息。"""
+    try:
+        return page.evaluate("""() => {
+          const styleId = '__mk_desktop_fit__';
+          let st = document.getElementById(styleId);
+          if (!st) {
+            st = document.createElement('style');
+            st.id = styleId;
+            st.textContent = [
+              'html, body { margin: 0 !important; padding: 0 !important;',
+              '  width: 100% !important; max-width: 100% !important;',
+              '  overflow-x: hidden !important; }',
+            ].join('\\n');
+            (document.head || document.documentElement).appendChild(st);
+          }
+          const c = document.querySelector('canvas');
+          const r = c ? c.getBoundingClientRect() : null;
+          return {
+            innerWidth: window.innerWidth,
+            innerHeight: window.innerHeight,
+            scrollWidth: document.documentElement.scrollWidth,
+            dpr: window.devicePixelRatio,
+            canvas: r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null,
+          };
+        }""")
+    except Exception:
+        return None
+
+
+def launch_persistent(pw, user_data_dir, headless=False, viewport=DESKTOP_VIEWPORT,
+                      window_size=DESKTOP_WINDOW_SIZE,
+                      device_scale_factor=DESKTOP_DEVICE_SCALE_FACTOR,
+                      no_viewport=True):
+    """按候选顺序启动桌面端持久化浏览器（is_mobile=False, device_scale_factor=1），返回 (ctx, exe)。
 
     逐个候选尝试；每个候选重试 2 次（第一次失败通常是 profile 残留占用）。
     便携改装版会强制改写 user-data-dir，因此排到最后并在日志里给出提示。
@@ -172,12 +993,37 @@ def launch_persistent(pw, user_data_dir, headless=False, viewport=(1500, 940)):
                 % cand["label"])
         for attempt in range(2):
             try:
-                ctx = pw.chromium.launch_persistent_context(
-                    user_data_dir=user_data_dir, executable_path=exe, headless=headless,
-                    viewport={"width": viewport[0], "height": viewport[1]},
-                    args=["--disable-blink-features=AutomationControlled", "--no-first-run",
-                          "--no-default-browser-check"],
-                    ignore_default_args=["--enable-automation"])
+                args = [
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-background-timer-throttling",
+                    "--disable-backgrounding-occluded-windows",
+                    "--disable-renderer-backgrounding",
+                    "--disable-features=CalculateNativeWinOcclusion",
+                ]
+                if device_scale_factor:
+                    args.append("--force-device-scale-factor=%s" % device_scale_factor)
+                if window_size:
+                    args.append("--window-size=%d,%d" % (int(window_size[0]), int(window_size[1])))
+                ctx_kw = dict(
+                    user_data_dir=user_data_dir,
+                    executable_path=exe,
+                    headless=headless,
+                    is_mobile=False,
+                    args=args,
+                    ignore_default_args=[
+                        "--enable-automation",
+                        "--start-maximized",
+                        "--no-sandbox",
+                        "--enable-unsafe-swiftshader",
+                    ],
+                )
+                if no_viewport and not headless:
+                    ctx_kw["no_viewport"] = True
+                else:
+                    ctx_kw["viewport"] = {"width": int(viewport[0]), "height": int(viewport[1])}
+                    ctx_kw["device_scale_factor"] = device_scale_factor
+                ctx = pw.chromium.launch_persistent_context(**ctx_kw)
                 return ctx, exe
             except Exception as e:
                 errs.append("%s -> %s" % (os.path.basename(exe), str(e).split("\n")[0][:90]))
@@ -634,14 +1480,45 @@ JS_CLOSE_NOTICE = r"""
 }
 """
 
-# 节点世界坐标 -> 页面 CSS 坐标
+# 节点世界坐标 -> 页面 CSS 坐标（同时返回当前窗口宽高，便于判断是否超出可视区域）
 JS_WORLD_TO_CSS = r"""
 (pos) => {
   const vis = cc.view.getVisibleSize();
   const canvas = document.querySelector('canvas');
   const r = canvas.getBoundingClientRect();
   return [r.left + pos.x / vis.width * r.width,
-          r.top + (vis.height - pos.y) / vis.height * r.height];
+          r.top + (vis.height - pos.y) / vis.height * r.height,
+          window.innerWidth || 0,
+          window.innerHeight || 0];
+}
+"""
+
+# 兜底：当按钮坐标超出可视区域或常规鼠标点击无效时，直接触发 Cocos cc.Button 点击事件
+JS_COCOS_BTN_CLICK = r"""
+(args) => {
+  const s = cc.director.getScene(); let pp = null;
+  (function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;}
+    for(const c of (n.children||[])) w(c); })(s);
+  if (!pp) return 'no-pp';
+  const pops = pp.children.filter(c=>c.activeInHierarchy);
+  let node = pops.find(c=>c.name===args.popup) || pops[0];
+  if (!node) return 'no-pop';
+  let target = null;
+  (function findBtn(n){
+    if (target) return;
+    if (n.name === args.btn && n.activeInHierarchy) {
+      const btn = (n.components||[]).find(c=>c.__classname__==='cc.Button' || c instanceof cc.Button);
+      if (btn) { target = {n, btn}; return; }
+    }
+    for (const c of (n.children||[])) findBtn(c);
+  })(node);
+  if (!target) return 'no-btn';
+  const {n, btn} = target;
+  if (btn.clickEvents && btn.clickEvents.length && cc.Component && cc.Component.EventHandler) {
+    cc.Component.EventHandler.emitEvents(btn.clickEvents, {target: n, currentTarget: n});
+  }
+  if (typeof n.emit === 'function') n.emit('click', btn);
+  return 'emitted';
 }
 """
 
@@ -868,7 +1745,7 @@ JS_SNAPSHOT = r"""
 }
 """
 
-# 开始游戏按钮状态：免费 or 骑士币价格（免费次数用尽后显示 1000）
+# 开始游戏按钮状态：免费 / 消耗体力 / 骑士币价格（免费次数用尽后显示 1000）
 JS_START_INFO = r"""
 () => {
   [...document.querySelectorAll('*')]
@@ -880,6 +1757,10 @@ JS_START_INFO = r"""
   const btn = items.find(e => e.tagName === 'BUTTON') || items[items.length-1];
   const t = (btn.innerText||'').replace(/\s+/g,'');
   if (/免费/.test(t)) return {free: true};
+  if (/体力/.test(t)) {
+    const m = t.match(/(\d+)/);
+    return {free: true, stamina: m ? parseInt(m[1], 10) : 1, text: t.slice(0,20)};
+  }
   const m = t.match(/(\d+)/);
   if (m) return {free: false, cost: parseInt(m[1], 10), text: t.slice(0,20)};
   return {free: false, cost: 0, text: t.slice(0,20)};
@@ -907,11 +1788,42 @@ def ts():
 
 # GUI / 外部日志订阅（线程安全：回调由调用方自行入队）
 _LOG_SINKS = []
+_SUMMARY_SINKS = []
+_STATUS_SINKS = []
+
+
+def log_exc(context, err):
+    """记录带完整调用堆栈的异常详情"""
+    tb = traceback.format_exc().strip()
+    msg = "[异常详情] %s: %s" % (context, err)
+    if tb and tb != "NoneType: None":
+        msg += "\n" + tb
+    log(msg)
+    return msg
 
 
 def add_log_sink(fn):
     if fn not in _LOG_SINKS:
         _LOG_SINKS.append(fn)
+
+
+def add_summary_sink(fn):
+    if fn not in _SUMMARY_SINKS:
+        _SUMMARY_SINKS.append(fn)
+
+
+def add_status_sink(fn):
+    if fn not in _STATUS_SINKS:
+        _STATUS_SINKS.append(fn)
+
+
+def emit_status(text):
+    """实时状态覆盖（如休息倒计时），不刷屏日志"""
+    for fn in list(_STATUS_SINKS):
+        try:
+            fn(text)
+        except Exception:
+            pass
 
 
 def log(*a):
@@ -928,28 +1840,149 @@ def log(*a):
             pass
 
 
+def log_summary(*a):
+    """核心业务日志：同时输出到首页精简日志与完整调试日志"""
+    s = "[%s] %s" % (ts(), " ".join(str(x) for x in a))
+    try:
+        if sys.stdout is not None:
+            print(s, flush=True)
+    except Exception:
+        pass
+    for fn in list(_LOG_SINKS):
+        try:
+            fn(s)
+        except Exception:
+            pass
+    for fn in list(_SUMMARY_SINKS):
+        try:
+            fn(s)
+        except Exception:
+            pass
+
+
 class MagicKnightBot:
-    def __init__(self, rid=2561707, rounds=0, headless=False, no_move=False, god=False,
-                 gap_min=0.0, gap_max=0.0, limit_dmg=False):
+    def __init__(self, rid=84452, rounds=0, headless=False, no_move=False, god=False,
+                 gap_min=DEFAULT_GAP_MIN, gap_max=DEFAULT_GAP_MAX,
+                 play_min=DEFAULT_PLAY_MIN, play_max=DEFAULT_PLAY_MAX,
+                 rest_min=DEFAULT_REST_MIN, rest_max=DEFAULT_REST_MAX,
+                 limit_dmg=False, skill_strategy="default",
+                 hero_strategy="default",
+                 auto_claim_daily=True, auto_claim_ach=True, round_mode=None):
+        self.rid = int(rid)
         self.panel_url = ("https://www.douyu.com/pages/vibe-lab-act202608-game/home"
-                          "?rid=%d&isAnchorSide=0" % rid)
-        self.rounds = rounds
+                          "?rid=%d&isAnchorSide=0" % self.rid)
+        if round_mode in ("unlimited_free", "custom"):
+            self.round_mode = round_mode
+        elif round_mode == "unlimited_coin":
+            self.round_mode = "unlimited_free"
+        else:
+            self.round_mode = "custom" if (rounds and int(rounds) > 0) else DEFAULT_ROUND_MODE
+        if self.round_mode == "custom":
+            self.rounds = max(1, int(rounds or DEFAULT_CUSTOM_ROUNDS))
+        else:
+            self.rounds = 0
+        self.allow_coin = False  # 每日 30 体力制：骑士币不可购买开局次数，体力用完即止
         self.headless = headless
         self.no_move = no_move
         self.god = god
         self.limit_dmg = limit_dmg      # 限伤模式：伤害固定 5%~10% 总血量，<20% 回满
-        self.gap_min = float(gap_min or 0)   # 两局之间随机等待下限（分钟）
-        self.gap_max = float(gap_max or 0)   # 上限；<=0 表示不等待，立即开下一把
-        self._stop = False            # GUI 停止按钮置 True，主循环各检查点退出
+        self.skill_strategy = skill_strategy if skill_strategy in ("default", "weekly_achievement") else "default"
+        self.active_skill_strategy = self.skill_strategy
+        self.hero_strategy = hero_strategy if hero_strategy in ("default", "achievement_priority") else "default"
+        self.current_hid = None
+        self.current_hcid = None
+        self.auto_claim_daily = bool(auto_claim_daily)
+        self.auto_claim_ach = bool(auto_claim_ach)
+        self._manual_claim_pending = False
+        self._manual_claim_ach_pending = False
+        self.weekly_skill_counts = {}   # {技能名: 本周累计达成次数}
+        self.gap_min = max(0.0, float(gap_min if gap_min is not None else DEFAULT_GAP_MIN))   # 局间随机间隔下限（分钟）
+        self.gap_max = max(0.0, float(gap_max if gap_max is not None else DEFAULT_GAP_MAX))   # 上限（分钟）；<=0 表示立即开下一把
+        if self.gap_min > self.gap_max and self.gap_max > 0:
+            self.gap_min, self.gap_max = self.gap_max, self.gap_min
+        self.play_min = max(0.0, float(play_min if play_min is not None else DEFAULT_PLAY_MIN))  # 连续对局时长下限（分钟）
+        self.play_max = max(0.0, float(play_max if play_max is not None else DEFAULT_PLAY_MAX))  # 连续对局时长上限（分钟）
+        if self.play_min > self.play_max and self.play_max > 0:
+            self.play_min, self.play_max = self.play_max, self.play_min
+        self.rest_min = max(0.0, float(rest_min if rest_min is not None else DEFAULT_REST_MIN))  # 休息时长下限（分钟）
+        self.rest_max = max(0.0, float(rest_max if rest_max is not None else DEFAULT_REST_MAX))  # 休息时长上限（分钟）
+        if self.rest_min > self.rest_max and self.rest_max > 0:
+            self.rest_min, self.rest_max = self.rest_max, self.rest_min
+        self._cycle_start_ts = time.time()
+        self._play_threshold_min = 0.0
+        self._stop = False            # 强制停止：立即在所有检查点中止
+        self._stop_after_round = False  # 本局完成后停止：对局中等待结算后退出，局间/休息立即退出
         os.makedirs(LOGDIR, exist_ok=True)
 
     def request_stop(self):
         self._stop = True
 
+    def request_stop_after_round(self):
+        self._stop_after_round = True
+
+    def _reset_play_cycle(self):
+        """重置连续对局计时并随机生成本轮连续对局时长阈值（分钟）"""
+        self._cycle_start_ts = time.time()
+        lo, hi = self.play_min, self.play_max
+        if hi <= 0 and lo <= 0:
+            self._play_threshold_min = 0.0
+            return
+        if hi <= 0:
+            hi = lo
+        if lo > hi:
+            lo, hi = hi, lo
+        self._play_threshold_min = random.uniform(lo, hi)
+        log("防沉迷周期启动：本轮连续对局阈值 %.1f 分钟（区间 %g~%g 分钟）" % (self._play_threshold_min, lo, hi))
+
+    def _should_rest(self):
+        """检查累计连续对局时间是否达到本轮阈值（不中断进行中的对局，仅在局间/开局前判定）"""
+        if self._play_threshold_min <= 0 or (self.rest_min <= 0 and self.rest_max <= 0):
+            return False
+        elapsed_min = (time.time() - self._cycle_start_ts) / 60.0
+        return elapsed_min >= self._play_threshold_min
+
+    def rest_break(self):
+        """进入定时防沉迷休息状态，按区间随机生成休息时长并实时更新剩余倒计时"""
+        r_lo, r_hi = self.rest_min, self.rest_max
+        if r_hi <= 0 and r_lo <= 0:
+            self._reset_play_cycle()
+            return
+        if r_hi <= 0:
+            r_hi = r_lo
+        if r_lo > r_hi:
+            r_lo, r_hi = r_hi, r_lo
+        rest_m = random.uniform(r_lo, r_hi)
+        rest_s = rest_m * 60.0
+        elapsed_min = (time.time() - self._cycle_start_ts) / 60.0
+        log_summary("触发定时休息：已连续对局 %.1f 分钟，进入休息 %.1f 分钟（%g~%g 分钟）"
+                    % (elapsed_min, rest_m, r_lo, r_hi))
+        nxt = time.time() + rest_s
+        last_log = 0.0
+        try:
+            while True:
+                if self._stop or self._stop_after_round:
+                    log("休息期间收到停止信号，退出")
+                    return
+                left = nxt - time.time()
+                if left <= 0:
+                    break
+                sec_left = max(0, int(round(left)))
+                mm, ss = divmod(sec_left, 60)
+                emit_status("休息中 · 剩余 %d 分 %02d 秒" % (mm, ss))
+                if time.time() - last_log >= 60:
+                    log("休息中 · 剩余 %d 分 %02d 秒" % (mm, ss))
+                    last_log = time.time()
+                time.sleep(min(1.0, left))
+        finally:
+            emit_status("")
+        if not self._stop:
+            log_summary("定时休息结束，恢复挂机对局")
+            self._reset_play_cycle()
+
     def round_gap(self):
         """一局结束后到下一局之间的随机等待（分钟）。
 
-        未填 / 填 0 -> 立即开下一把。等待期间每秒检查停止信号，每 30 秒报一次剩余时间。
+        未填 / 填 0 -> 立即开下一把。等待期间每秒检查停止信号与防沉迷阈值。
         """
         lo, hi = self.gap_min, self.gap_max
         if hi <= 0 and lo <= 0:
@@ -962,22 +1995,25 @@ class MagicKnightBot:
         wait_s = random.uniform(lo, hi) * 60.0
         pretty = ("约 %d 秒" % round(wait_s)) if wait_s < 60 else \
                  ("约 %d 分 %02d 秒" % (int(wait_s // 60), int(wait_s % 60)))
-        log("随机间隔 %.1f~%.1f 分钟 -> 本局等待 %s 后开下一把" % (lo, hi, pretty))
+        log("随机间隔 %g~%g 分钟 -> 本局等待 %s 后开下一把" % (lo, hi, pretty))
         nxt = time.time() + wait_s
         last_log = time.time()
         while True:
             left = nxt - time.time()
             if left <= 0:
                 break
-            if self._stop:
+            if self._stop or self._stop_after_round:
                 log("等待期间收到停止信号，退出")
+                return
+            if self._should_rest():
+                log("局间等待期间达到连续对局时长阈值，提前结束等待并进入休息")
                 return
             time.sleep(min(1.0, left))
             if time.time() - last_log >= 30:
                 last_log = time.time()
                 left = int(max(0, nxt - time.time()))
                 log("  距下一把还有 %d 分 %02d 秒" % (left // 60, left % 60))
-        if self._stop:
+        if self._stop or self._stop_after_round:
             return
         log("等待结束，开始下一把")
 
@@ -990,8 +2026,26 @@ class MagicKnightBot:
         if not CHROME:
             raise RuntimeError("未检测到 Chrome/Edge 浏览器，请先安装 Google Chrome，"
                                "或设置环境变量 CHROME_PATH 指向 chrome.exe")
+        ensure_playwright_driver()
         self.pw = sync_playwright().start()
         self.ctx, exe = launch_persistent(self.pw, PROFILE, headless=self.headless)
+        try:
+            self.ctx.add_init_script("""(() => {
+              try {
+                Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+                Object.defineProperty(document, 'webkitHidden', { get: () => false, configurable: true });
+                Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+                Object.defineProperty(document, 'webkitVisibilityState', { get: () => 'visible', configurable: true });
+                const stopEvt = (e) => { try { e.stopImmediatePropagation(); } catch (_) {} };
+                for (const ev of ['visibilitychange', 'webkitvisibilitychange', 'pagehide', 'blur', 'freeze']) {
+                  window.addEventListener(ev, stopEvt, true);
+                  document.addEventListener(ev, stopEvt, true);
+                }
+                document.hasFocus = () => true;
+              } catch (_) {}
+            })();""")
+        except Exception:
+            pass
         log("浏览器: %s" % exe)
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
         self.panel_state = {"body": ""}
@@ -1004,14 +2058,32 @@ class MagicKnightBot:
                     d = (j or {}).get("data") or {}
                     self.coin = d.get("coin")
                     self.coin_at = time.time()
+                    self.task_red_flag = d.get("taskRedFlag")
+                    if d.get("uid"):
+                        self.uid = str(int(d["uid"])) if isinstance(d["uid"], (int, float)) else str(d["uid"])
+                        self.nn = str(d.get("nn") or self.uid)
+                        set_current_account(self.uid, self.nn)
+                        avt = d.get("avt")
+                        if avt and not getattr(self, "_avatar_fetched_for", None) == (self.uid, avt):
+                            self._avatar_fetched_for = (self.uid, avt)
+                            import threading
+                            threading.Thread(target=fetch_and_save_avatar, args=(self.uid, avt), daemon=True).start()
                     cg = d.get("curGameInfo") or {}
                     self.free_left = cg.get("leftDayFreeGameNum")
+                    mh = d.get("mainHero") or {}
+                    if mh.get("hid"):
+                        self.current_hid = int(mh["hid"])
+                    if mh.get("hcid"):
+                        self.current_hcid = int(mh["hcid"])
                 except Exception:
                     pass
         self.ctx.on("response", on_resp)
         self.coin = None
         self.coin_at = 0
         self.free_left = None
+        self.task_red_flag = None
+        self.uid = None
+        self.nn = ""
 
     def stop(self):
         try:
@@ -1025,7 +2097,9 @@ class MagicKnightBot:
 
     def open_panel(self):
         pg = self.page
+        log("[关键步骤] 打开游戏面板: %s" % self.panel_url)
         pg.goto(self.panel_url, wait_until="domcontentloaded", timeout=60000)
+        fit_desktop_viewport(pg)
         for i in range(40):
             time.sleep(2)
             try:
@@ -1036,9 +2110,31 @@ class MagicKnightBot:
         else:
             raise RuntimeError("Cocos 引擎加载超时（未登录？网络？）")
         time.sleep(3)
-        if "用户未登录" in self.panel_state.get("body", ""):
-            raise RuntimeError("斗鱼未登录：请先运行 probe/login2.py 扫码登录")
-        log("面板就绪")
+        if not self.uid:
+            for _ in range(3):
+                try:
+                    import urllib.parse
+                    cookies = self.ctx.cookies()
+                    ck_map = {c.get("name"): c.get("value") for c in (cookies or []) if c.get("name")}
+                    ck_uid = str(ck_map.get("acf_uid") or "").strip()
+                    ck_nn = urllib.parse.unquote(str(ck_map.get("acf_nickname") or ck_map.get("acf_username") or "")).strip()
+                    if ck_uid:
+                        self.uid = ck_uid
+                        if ck_nn:
+                            self.nn = ck_nn
+                        set_current_account(self.uid, self.nn)
+                        break
+                except Exception:
+                    pass
+                time.sleep(1)
+        try:
+            body_txt = pg.evaluate("() => (document.body && document.body.innerText) || ''") or ""
+        except Exception:
+            body_txt = ""
+        if "用户未登录" in body_txt or not self.uid:
+            raise RuntimeError("斗鱼未登录或登录态已失效，请先点击「登录斗鱼」扫码登录")
+        log("[状态变更] 面板就绪（uid=%s, nn=%s, free=%s, coin=%s）"
+            % (self.uid, self.nn, self.free_left, self.coin))
 
     def dismiss_notice(self):
         """关掉外层 H5 的停服/活动公告浮层。
@@ -1059,6 +2155,631 @@ class MagicKnightBot:
             log("关闭公告失败:", str(e)[:80])
             return False
 
+    def _close_task_modal(self):
+        """安全关闭任务弹窗，确保恢复到主界面"""
+        try:
+            self.page.evaluate("""() => {
+              for (const el of document.querySelectorAll('button,div,span,a')) {
+                if ((el.innerText || '').trim() === '关闭') { el.click(); return true; }
+              }
+              return false;
+            }""")
+            time.sleep(0.4)
+        except Exception:
+            pass
+
+    def _has_claimable_daily_rewards(self):
+        """前置检测：查询 userTask/panelInfo 与红点状态，判断是否存在未领取的每日玩法奖励。
+        返回 True(有或未知需检查) / False(明确无未领取奖励)。
+        """
+        try:
+            res = self.page.evaluate("""async (rid) => {
+              try {
+                const r = await fetch(`/japi/revenuenc/web/acthero/userTask/panelInfo?rid=${rid}`, {credentials: 'include'});
+                const j = await r.json();
+                const data = (j && j.data) || {};
+                const lists = [];
+                if (data.accLoginTasks) lists.push(...Object.values(data.accLoginTasks));
+                if (Array.isArray(data.dayTasks)) lists.push(...data.dayTasks);
+                // taskType 2 为消费/送礼任务，其余(3=闯关,4=开局,5=签到)为免费玩法任务
+                const claimable = lists.filter(t => t && t.taskStatus === 2 && t.taskType !== 2).length;
+                return {ok: true, claimable, total: lists.length};
+              } catch (e) {
+                return {ok: false, err: String(e).slice(0, 60)};
+              }
+            }""", self.rid)
+            if res and res.get("ok") and res.get("total", 0) > 0:
+                if res.get("claimable", 0) == 0 and self.task_red_flag != 1:
+                    return False
+                return True
+        except Exception:
+            pass
+        if self.task_red_flag == 0:
+            return False
+        return True
+
+    def _get_ctn(self):
+        """从浏览器上下文 Cookie 读取斗鱼 CSRF 令牌（acf_ccn / acf_ctn）"""
+        try:
+            ck = {c.get("name"): c.get("value") for c in (self.ctx.cookies("https://www.douyu.com") or []) if c.get("name")}
+            val = ck.get("acf_ccn") or ck.get("acf_ctn") or ""
+            if val:
+                return str(val)
+        except Exception:
+            pass
+        return ""
+
+    def _claim_daily_tasks_silent(self, manual=False):
+        """静默调用 userTask/panelInfo + userTask/receiveAward 领取已完成任务，返回 (ok, count, rewards_dict)"""
+        ctn = self._get_ctn()
+        if not self.uid or not ctn:
+            return False, 0, {}
+        try:
+            res = self.page.evaluate("""async ({uid, rid, ctn}) => {
+              try {
+                const pr = await fetch(`/japi/revenuenc/web/acthero/userTask/panelInfo?rid=${rid}&uid=${uid}`, {credentials: 'include'});
+                const pj = await pr.json();
+                if (!pj || pj.error !== 0 || !pj.data) return {ok: false, reason: 'panel_err'};
+                const todoIds = [];
+                const seen = new Set();
+                const scan = (obj) => {
+                  if (!obj || typeof obj !== 'object') return;
+                  if (Array.isArray(obj)) { obj.forEach(scan); return; }
+                  if (obj.taskId !== undefined && Number(obj.taskStatus) === 2) {
+                    const tid = String(Math.round(Number(obj.taskId)));
+                    // 兜底跳过大额消费/充值类任务（type===2 且 total>=1000）
+                    const isPay = (Number(obj.type) === 2 || Number(obj.taskType) === 2) && Number(obj.total || 0) >= 1000;
+                    if (!isPay && !seen.has(tid)) {
+                      seen.add(tid);
+                      todoIds.push(tid);
+                    }
+                    return;
+                  }
+                  for (const v of Object.values(obj)) scan(v);
+                };
+                scan(pj.data);
+                if (!todoIds.length) return {ok: true, claimed: 0, rewards: {}};
+                const rewards = {};
+                let claimed = 0;
+                for (let idx = 0; idx < todoIds.length; idx++) {
+                  const tid = todoIds[idx];
+                  if (idx > 0) await new Promise(rs => setTimeout(rs, 60));
+                  const body = `ctn=${encodeURIComponent(ctn)}&rid=${rid}&uid=${uid}&taskId=${tid}`;
+                  const rr = await fetch('/japi/revenuenc/web/acthero/userTask/receiveAward', {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                    body,
+                  });
+                  const rj = await rr.json();
+                  if (rj && rj.error === 0) {
+                    claimed += 1;
+                    const lst = (rj.data && Array.isArray(rj.data.list)) ? rj.data.list : (Array.isArray(rj.data) ? rj.data : []);
+                    for (const aw of lst) {
+                      const nm = String(aw.awardName || '').trim();
+                      const num = Math.round(Number(aw.awardNumShow || aw.awardNum || 0));
+                      if (nm && num > 0) rewards[nm] = (rewards[nm] || 0) + num;
+                    }
+                  }
+                }
+                return {ok: true, claimed, rewards};
+              } catch (e) {
+                return {ok: false, reason: String(e)};
+              }
+            }""", {"uid": self.uid, "rid": self.rid, "ctn": ctn})
+            if res and res.get("ok"):
+                cnt = int(res.get("claimed") or 0)
+                r_dict = {}
+                _merge_rewards(r_dict, res.get("rewards"))
+                if cnt > 0:
+                    self.task_red_flag = 0
+                    if r_dict:
+                        record_source_rewards(self.uid, self.nn, "daily_task", r_dict)
+                    rew_txt = format_rewards(r_dict) if r_dict else ("共 %d 项" % cnt)
+                    log("任务静默领奖完成（共 %d 项：%s）" % (cnt, rew_txt))
+                    log_summary("%s领取任务奖励：%s" % ("手动" if manual else "自动", rew_txt))
+                else:
+                    log("当前无未领取的任务奖励")
+                return True, cnt, r_dict
+        except Exception:
+            pass
+        return False, 0, {}
+
+    def claim_daily_tasks(self, timeout=15, manual=False):
+        """前置检测 + 自动/手动共用：优先静默接口领取所有已完成免费任务奖励，失败时回退弹窗点击"""
+        pg = self.page
+        deadline = time.time() + max(5, float(timeout))
+        if not self._has_claimable_daily_rewards():
+            log("当前无未领取的任务奖励")
+            return 0
+        ok_s, cnt_s, r_s = self._claim_daily_tasks_silent(manual=manual)
+        if ok_s:
+            return cnt_s
+        try:
+            task_btn = pg.locator("button:has-text('任务')").first
+            if not task_btn.count() or not task_btn.is_visible():
+                log("当前界面未找到任务入口，跳过任务奖励检测")
+                return 0
+            task_btn.click(timeout=5000)
+            time.sleep(1.2)
+            if time.time() > deadline:
+                raise TimeoutError("打开任务弹窗超时")
+            daily_tab = pg.locator("text=每日常驻任务").first
+            if daily_tab.count():
+                daily_tab.click(timeout=5000)
+                time.sleep(1.0)
+
+            claimed = []
+            total_rewards = {}
+            for _ in range(12):
+                if time.time() > deadline:
+                    log("!! 任务领取超时（>%ds），提前结束并恢复主界面" % int(timeout))
+                    break
+                res = pg.evaluate("""() => {
+                  const SKIP = /鱼翅|充值|消费|送礼/;
+                  for (const btn of document.querySelectorAll('button')) {
+                    if (btn.disabled || btn.__botClaimed) continue;
+                    if ((btn.innerText || '').trim() !== '领取') continue;
+                    let card = btn.parentElement;
+                    let head = '';
+                    for (let i = 0; i < 6 && card; i++) {
+                      const txt = card.innerText || '';
+                      if (/已过关|已登录|已达|已消费/.test(txt)) {
+                        head = txt.split('\\n')[0].trim();
+                        break;
+                      }
+                      card = card.parentElement;
+                    }
+                    if (SKIP.test(head)) continue;
+                    // 定位当前卡片内该按钮是第几个档位，提取对应档位块的奖励数字
+                    let nums = [];
+                    let rewardText = '';
+                    let cardBox = btn.parentElement;
+                    for (let i = 0; i < 6 && cardBox; i++) {
+                      const t = cardBox.innerText || '';
+                      if (/已过关|已登录|已达|已消费/.test(t)) break;
+                      cardBox = cardBox.parentElement;
+                    }
+                    if (cardBox) {
+                      const allBtns = [...cardBox.querySelectorAll('button')].filter(
+                        x => /^(领取|已领取)$/.test((x.innerText || '').trim())
+                      );
+                      const idx = allBtns.indexOf(btn);
+                      const segs = (cardBox.innerText || '').split(/\\b(?:已领取|领取)\\b/);
+                      if (idx >= 0 && idx + 1 < segs.length) {
+                        rewardText = segs[idx + 1] || '';
+                        const lines = rewardText.split(/\\s+/).map(s => s.trim()).filter(Boolean);
+                        for (const s of lines) {
+                          if (/^\\d+$/.test(s)) nums.push(parseInt(s, 10));
+                        }
+                      }
+                    }
+                    btn.__botClaimed = true;
+                    btn.scrollIntoView({block: 'center', inline: 'center'});
+                    btn.click();
+                    return {head: head || '任务', nums: nums, rewardText: rewardText};
+                  }
+                  return null;
+                }""")
+                if not res:
+                    break
+                head = res.get("head") or "任务"
+                nums = res.get("nums") or []
+                r_dict = {}
+                r_txt = str(res.get("rewardText") or "")
+                for m_r in re.finditer(r"([^\s:：x×\n\d]+)\s*[x×]\s*(\d+)", r_txt):
+                    r_dict[m_r.group(1)] = r_dict.get(m_r.group(1), 0) + int(m_r.group(2))
+                if not r_dict:
+                    if len(nums) >= 1 and nums[0] > 0:
+                        r_dict["骑士币"] = nums[0]
+                    if len(nums) >= 2 and nums[1] > 0:
+                        r_dict["陪伴印章"] = nums[1]
+                if r_dict:
+                    record_source_rewards(self.uid, self.nn, "daily_task", r_dict)
+                    for k, v in r_dict.items():
+                        total_rewards[k] = total_rewards.get(k, 0) + v
+                claimed.append(head)
+                log("  领取任务奖励: %s (%s)" % (head, format_rewards(r_dict)))
+                time.sleep(0.7)
+
+            if claimed:
+                self.task_red_flag = 0
+                log("任务领奖完成（共 %d 项）" % len(claimed))
+                rew_txt = format_rewards(total_rewards) if total_rewards else ("共 %d 项" % len(claimed))
+                log_summary("%s领取任务奖励：%s" % ("手动" if manual else "自动", rew_txt))
+            else:
+                log("当前无未领取的任务奖励")
+            return len(claimed)
+        except Exception as e:
+            log_exc("领取任务异常（已安全跳过，不影响后续挂机）", e)
+            return 0
+        finally:
+            self._close_task_modal()
+
+    @staticmethod
+    def _summarize_ach_list(lst):
+        total = len(lst or [])
+        prog = 0
+        claimable = 0
+        for item in (lst or []):
+            dets = item.get("detail") or []
+            if any((d.get("cur") or 0) > 0 for d in dets):
+                prog += 1
+            claimable += sum(1 for d in dets if (d.get("claim") or 0) > 0)
+        return total, prog, claimable
+
+    def _fetch_achievement_lists(self):
+        """在首页静默查询周成就与永久成就接口，不跳转成就页。返回 (week_list, perm_list) 或 (None, None)。"""
+        if not self.uid:
+            return None, None
+        try:
+            res = self.page.evaluate("""async ({uid, rid}) => {
+              try {
+                const [rw, rp] = await Promise.all([
+                  fetch(`/japi/revenuenc/web/acthero/collect/userListWeek?uid=${uid}&rid=${rid}`, {credentials: 'include'}),
+                  fetch(`/japi/revenuenc/web/acthero/collect/userList?uid=${uid}&rid=${rid}`, {credentials: 'include'}),
+                ]);
+                const [jw, jp] = await Promise.all([rw.json(), rp.json()]);
+                if ((jw && jw.error === 0) && (jp && jp.error === 0)) {
+                  return {
+                    ok: true,
+                    week: ((jw.data || {}).list) || [],
+                    perm: ((jp.data || {}).list) || [],
+                  };
+                }
+                return {ok: false};
+              } catch (e) {
+                return {ok: false};
+              }
+            }""", {"uid": self.uid, "rid": self.rid})
+            if res and res.get("ok"):
+                return res.get("week") or [], res.get("perm") or []
+        except Exception:
+            pass
+        return None, None
+
+    def _claim_achievements_silent(self, w_pre, p_pre, manual=False):
+        """在首页并发静默调用 userFetchAwardWeek / userFetchAward 领取所有可领成就，返回领取数量"""
+        ctn = self._get_ctn()
+        if not self.uid or not ctn:
+            return None
+        tasks = []
+        for is_week, lst in ((True, w_pre), (False, p_pre)):
+            for item in (lst or []):
+                bt = int(item.get("bizType") or 0)
+                hs = 1 if bt in (311, 313) else (2 if bt in (312, 314) else 0)
+                aid = int(item.get("id") or 0)
+                if not hs or not aid:
+                    continue
+                for d in (item.get("detail") or []):
+                    if (d.get("claim") or 0) > 0:
+                        tasks.append({
+                            "week": is_week,
+                            "hs": hs,
+                            "id": aid,
+                            "step": int(d.get("step") or 0),
+                        })
+        if not tasks:
+            return 0
+        try:
+            res = self.page.evaluate("""async ({uid, rid, ctn, tasks}) => {
+              try {
+                let claimed = 0;
+                const rewards = {};
+                for (let idx = 0; idx < tasks.length; idx++) {
+                  const t = tasks[idx];
+                  if (idx > 0) await new Promise(rs => setTimeout(rs, 60));
+                  const url = t.week
+                    ? '/japi/revenuenc/web/acthero/collect/userFetchAwardWeek'
+                    : '/japi/revenuenc/web/acthero/collect/userFetchAward';
+                  const body = `ctn=${encodeURIComponent(ctn)}&rid=${rid}&uid=${uid}&hs=${t.hs}&id=${t.id}&step=${t.step}`;
+                  const r = await fetch(url, {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                    body,
+                  });
+                  const j = await r.json();
+                  if (j && j.error === 0) {
+                    claimed += 1;
+                    const lst = Array.isArray(j.data) ? j.data : ((j.data && j.data.list) || []);
+                    for (const aw of lst) {
+                      const nm = String(aw.awardName || '').trim();
+                      const num = Math.round(Number(aw.awardNumShow || aw.awardNum || 0));
+                      if (nm && num > 0) rewards[nm] = (rewards[nm] || 0) + num;
+                    }
+                  }
+                }
+                return {ok: true, claimed, rewards};
+              } catch (e) {
+                return {ok: false, reason: String(e)};
+              }
+            }""", {"uid": self.uid, "rid": self.rid, "ctn": ctn, "tasks": tasks})
+            if res and res.get("ok"):
+                cnt = int(res.get("claimed") or 0)
+                r_dict = {}
+                _merge_rewards(r_dict, res.get("rewards"))
+                if cnt > 0 and r_dict:
+                    record_source_rewards(self.uid, self.nn, "achievement", r_dict)
+                rew_txt = format_rewards(r_dict) if r_dict else ("共 %d 项" % cnt)
+                wt, wp, wc = self._summarize_ach_list(w_pre)
+                pt, pp, pc = self._summarize_ach_list(p_pre)
+                log("成就静默领取完成: 周成就 %d项(可领%d), 永久成就 %d项(可领%d), 本次领取=%d (%s)"
+                    % (wt, wc, pt, pc, cnt, rew_txt))
+                if cnt > 0:
+                    log_summary("%s领取成就奖励：%s" % ("手动" if manual else "自动", rew_txt))
+                return cnt
+        except Exception:
+            pass
+        return None
+
+    def claim_achievements(self, claim=True, manual=False):
+        """获取图鉴（成就墙：周成就 + 永久成就）进度信息，并在 claim=True 时优先静默接口领取"""
+        pg = self.page
+        w_pre, p_pre = self._fetch_achievement_lists()
+        if w_pre is not None and p_pre is not None:
+            wt, wp, wc = self._summarize_ach_list(w_pre)
+            pt, pp, pc = self._summarize_ach_list(p_pre)
+            need_skill_map = (self.skill_strategy == "weekly_achievement" and not self.weekly_skill_counts)
+            if (not claim or (wc == 0 and pc == 0)) and not need_skill_map:
+                log("成就检查(静默): 周成就 %d项(有进度%d/可领%d), 永久成就 %d项(有进度%d/可领%d), 无需跳转"
+                    % (wt, wp, wc, pt, pp, pc))
+                if self.skill_strategy == "weekly_achievement" and self.weekly_skill_counts:
+                    self.active_skill_strategy = "weekly_achievement"
+                return 0
+            if claim and (wc > 0 or pc > 0) and not need_skill_map:
+                silent_cnt = self._claim_achievements_silent(w_pre, p_pre, manual=manual)
+                if silent_cnt is not None:
+                    return silent_cnt
+
+        ach_url = ("https://www.douyu.com/pages/vibe-lab-act202608-game/achievement?rid=%d"
+                   % self.rid)
+        week_data = []
+        perm_data = []
+        total_ach_rewards = {}
+
+        def on_ach_resp(r):
+            u = r.url
+            if "collect/userListWeek" in u:
+                try:
+                    j = r.json()
+                    week_data.append(((j or {}).get("data") or {}).get("list") or [])
+                except Exception:
+                    pass
+            elif "collect/userList" in u and "Week" not in u:
+                try:
+                    j = r.json()
+                    perm_data.append(((j or {}).get("data") or {}).get("list") or [])
+                except Exception:
+                    pass
+
+        self.ctx.on("response", on_ach_resp)
+        claimed_cnt = 0
+        try:
+            pg.goto(ach_url, wait_until="domcontentloaded", timeout=60000)
+            for _ in range(16):
+                if week_data and perm_data:
+                    break
+                time.sleep(0.3)
+            if not week_data:
+                wk_tab = pg.locator("text=周成就").first
+                if wk_tab.count():
+                    wk_tab.click(timeout=4000)
+                    for _ in range(12):
+                        if week_data:
+                            break
+                        time.sleep(0.3)
+
+            summarize = self._summarize_ach_list
+
+            def close_ach_modal():
+                """多策略关闭图鉴卡片详情弹窗（Escape + 关闭按钮/图标 + 遮罩空白处）"""
+                for _ in range(3):
+                    try:
+                        pg.keyboard.press("Escape")
+                    except Exception:
+                        pass
+                    time.sleep(0.25)
+                    try:
+                        clicked = pg.evaluate("""() => {
+                          const closeTexts = new Set(['关闭', '×', '✕', '✖', '确定']);
+                          for (const e of document.querySelectorAll('button,div,span,a,i')) {
+                            const txt = (e.innerText || '').trim();
+                            const cls = String(e.className || '');
+                            const aria = String(e.getAttribute && e.getAttribute('aria-label') || '');
+                            if (closeTexts.has(txt) || /close/i.test(cls) || /close|关闭/i.test(aria)) {
+                              const r = e.getBoundingClientRect();
+                              if (r.width > 0 && r.height > 0 && r.width < 120 && r.height < 120) {
+                                e.click();
+                                return true;
+                              }
+                            }
+                          }
+                          return false;
+                        }""")
+                        if clicked:
+                            time.sleep(0.35)
+                            continue
+                    except Exception:
+                        pass
+                    try:
+                        # 尝试点击遮罩层空白边缘关闭弹窗
+                        pg.mouse.click(12, 12)
+                    except Exception:
+                        pass
+                    time.sleep(0.3)
+
+            def get_claimable_keys(lst):
+                keys = set()
+                for item in (lst or []):
+                    dets = item.get("detail") or []
+                    if any((d.get("claim") or 0) > 0 for d in dets):
+                        bt = item.get("bizType")
+                        iid = item.get("id")
+                        if bt is not None and iid is not None:
+                            keys.add("%d-%d" % (int(bt), int(iid)))
+                return keys
+
+            def claim_current_tab(tab_name, api_list=None):
+                nonlocal claimed_cnt
+                # 精确识别可领卡片：DOM 上 data-lighted="true" 且未标记 data-received="true" 即为红点待领取卡片
+                cards = pg.evaluate("""() => {
+                  const res = [];
+                  for (const b of document.querySelectorAll('button')) {
+                    const t = (b.innerText || '').replace(/\\s+/g, ' ').trim();
+                    const m = t.match(/^(.+?)\\((\\d+)\\/(\\d+)\\)$/);
+                    if (m) {
+                      const lighted = b.getAttribute && b.getAttribute('data-lighted') === 'true';
+                      const received = b.getAttribute && b.getAttribute('data-received') === 'true';
+                      res.push({
+                        name: m[1],
+                        cur: parseInt(m[2], 10),
+                        need: parseInt(m[3], 10),
+                        text: t,
+                        key: (b.getAttribute && b.getAttribute('data-key')) || '',
+                        claimableDom: lighted && !received,
+                      });
+                    }
+                  }
+                  return res;
+                }""")
+                dom_claimable = [c for c in cards if c.get("claimableDom")]
+                if dom_claimable:
+                    active_cards = dom_claimable
+                elif any(c.get("cur", 0) > 0 for c in cards):
+                    # 若当前页已有卡片带 data-received="true" 且无红点卡片，说明已全部领完，无需再点
+                    has_attr = pg.evaluate("() => !!document.querySelector('button[data-lighted]')")
+                    if has_attr:
+                        active_cards = []
+                    elif api_list:
+                        ck = get_claimable_keys(api_list)
+                        active_cards = [c for c in cards if c.get("key") in ck]
+                    else:
+                        active_cards = [c for c in cards if c["cur"] > 0]
+                else:
+                    active_cards = []
+                for c in active_cards:
+                    if self._stop or pg.is_closed():
+                        break
+                    try:
+                        pg.locator("button:has-text('%s')" % c["text"]).first.click(timeout=4000)
+                        time.sleep(0.8)
+                        for _ in range(6):
+                            got = pg.evaluate("""() => {
+                              for (const btn of document.querySelectorAll('button')) {
+                                if (btn.disabled || btn.__botClaimed) continue;
+                                if ((btn.innerText || '').trim() !== '领取') continue;
+                                let boxText = '';
+                                let p = btn.parentElement;
+                                for (let i = 0; i < 3 && p; i++) {
+                                  if ((p.innerText || '').includes('奖励')) { boxText = p.innerText; break; }
+                                  p = p.parentElement;
+                                }
+                                btn.__botClaimed = true;
+                                btn.scrollIntoView({block: 'center'});
+                                btn.click();
+                                return boxText || 'ok';
+                              }
+                              return null;
+                            }""")
+                            if not got:
+                                break
+                            r_dict = {}
+                            for m_r in re.finditer(r"([^\s:：x×\n]+)\s*[x×]\s*(\d+)", str(got)):
+                                r_dict[m_r.group(1)] = r_dict.get(m_r.group(1), 0) + int(m_r.group(2))
+                            if r_dict:
+                                record_source_rewards(self.uid, self.nn, "achievement", r_dict)
+                                for k, v in r_dict.items():
+                                    total_ach_rewards[k] = total_ach_rewards.get(k, 0) + v
+                            claimed_cnt += 1
+                            log("  自动领取[%s]成就奖励: %s (%s)" % (tab_name, c["text"], format_rewards(r_dict)))
+                            time.sleep(0.6)
+                    except Exception as ce:
+                        log("  成就卡片处理跳过(%s): %s" % (c["text"], str(ce)[:60]))
+                    finally:
+                        close_ach_modal()
+
+            # 解析周成就页面 DOM 技能进度：{技能名: 本周累计次数}
+            skill_map = {}
+            for _ in range(10):
+                cards_dom = pg.evaluate("""() => {
+                  const res = [];
+                  for (const b of document.querySelectorAll('button')) {
+                    const t = (b.innerText || '').replace(/\\s+/g, ' ').trim();
+                    const m = t.match(/^(.+?)技能\\((\\d+)\\/(\\d+)\\)$/);
+                    if (m) res.push({name: m[1].trim(), cur: parseInt(m[2], 10)});
+                  }
+                  return res;
+                }""")
+                if cards_dom:
+                    for c in cards_dom:
+                        skill_map[c["name"]] = c["cur"]
+                    break
+                time.sleep(0.5)
+            if skill_map:
+                self.weekly_skill_counts = skill_map
+                for a, b in (("立场", "力场"), ("回旋镖", "胡萝卜")):
+                    if a in skill_map and b not in skill_map:
+                        self.weekly_skill_counts[b] = skill_map[a]
+                    elif b in skill_map and a not in skill_map:
+                        self.weekly_skill_counts[a] = skill_map[b]
+
+            w_lst = week_data[-1] if week_data else []
+            wt, wp, wc = summarize(w_lst)
+            if not wt and skill_map:
+                wt = len(skill_map)
+                wp = sum(1 for v in skill_map.values() if v > 0)
+            has_wk_dom = pg.evaluate(
+                "() => !!document.querySelector('button[data-lighted=\"true\"]:not([data-received=\"true\"])')")
+            if claim and (has_wk_dom or wc > 0 or (not week_data and wp > 0)):
+                claim_current_tab("周成就", w_lst)
+
+            if claim and not self._stop and not pg.is_closed():
+                perm_tab = pg.locator("text=永久成就").first
+                if perm_tab.count():
+                    perm_tab.click(timeout=5000)
+                    time.sleep(2.0)
+                p_lst = perm_data[-1] if perm_data else []
+                pt, pp, pc = summarize(p_lst)
+                has_pm_dom = pg.evaluate(
+                    "() => !!document.querySelector('button[data-lighted=\"true\"]:not([data-received=\"true\"])')")
+                if has_pm_dom or pc > 0 or (not perm_data and pp > 0):
+                    claim_current_tab("永久成就", p_lst)
+            else:
+                pt, pp, pc = 0, 0, 0
+
+            log("成就检查: 周成就 %d项(有进度%d/可领%d), 永久成就 %d项(有进度%d/可领%d), 本次领取=%d"
+                % (wt, wp, wc, pt, pp, pc, claimed_cnt))
+            if claimed_cnt > 0:
+                rew_txt = format_rewards(total_ach_rewards) if total_ach_rewards else ("共 %d 项" % claimed_cnt)
+                log_summary("%s领取成就奖励：%s" % ("手动" if manual else "自动", rew_txt))
+            if self.skill_strategy == "weekly_achievement":
+                if self.weekly_skill_counts:
+                    self.active_skill_strategy = "weekly_achievement"
+                    under30 = sorted((k, v) for k, v in self.weekly_skill_counts.items() if v < 30)
+                    log("周成就策略就绪：未满30次技能 %d 个（%s）"
+                        % (len(under30), ", ".join("%s:%d" % (k, v) for k, v in under30[:8])))
+                else:
+                    self.active_skill_strategy = "default"
+                    log("!! [警告] 周成就进度抓取失败，已安全降级为「默认策略」")
+        except Exception as e:
+            log_exc("成就检查异常", e)
+            if self.skill_strategy == "weekly_achievement" and not self.weekly_skill_counts:
+                self.active_skill_strategy = "default"
+                log("!! [警告] 周成就抓取异常，已安全降级为「默认策略」")
+        finally:
+            try:
+                self.ctx.remove_listener("response", on_ach_resp)
+            except Exception:
+                pass
+            # 返回游戏主页，确保后续开局正常
+            try:
+                if not self._stop and not pg.is_closed():
+                    self.open_panel()
+            except Exception as e:
+                log("成就返回主页异常:", str(e)[:80])
+        return claimed_cnt
+
     def click_start(self, wait=30):
         """等「开始游戏」按钮出现；返回 'ok'(免费点了) / ('cost', 单价) / 'nf'(无按钮)"""
         for _ in range(wait * 2):
@@ -1066,7 +2787,10 @@ class MagicKnightBot:
             if info:
                 if info.get("free"):
                     self.page.evaluate(CLICK_START_JS)
-                    log("点击开始游戏: 免费局")
+                    if info.get("stamina"):
+                        log("点击开始游戏: 消耗 %d 点体力" % info["stamina"])
+                    else:
+                        log("点击开始游戏: 免费局")
                     return "ok"
                 if info.get("cost"):
                     return ("cost", info["cost"])
@@ -1098,12 +2822,55 @@ class MagicKnightBot:
         log("余额: coin=%s 免费次数=%s" % (self.coin, self.free_left))
         return self.coin
 
+    def detect_pay_modal(self):
+        """检测页面是否弹出了购买体力/兑换/鱼翅付费窗口（命中则返回特征描述，否则 None）。"""
+        try:
+            return self.page.evaluate("""() => {
+              const sels = [
+                '[class*="StaminaPurchaseModal"]',
+                '[class*="CoinExchangeModal"]',
+                '[class*="PayModal"]',
+                '[class*="RechargeModal"]'
+              ];
+              for (const s of sels) {
+                for (const el of document.querySelectorAll(s)) {
+                  const st = getComputedStyle(el);
+                  if (st.display === 'none' || st.visibility === 'hidden') continue;
+                  const r = el.getBoundingClientRect();
+                  if (r.width > 100 && r.height > 80) {
+                    const txt = (el.innerText || '').trim().replace(/\\s+/g, ' ');
+                    if (txt) return 'modal:' + txt.slice(0, 60);
+                  }
+                }
+              }
+              const bodyTxt = (document.body && document.body.innerText) || '';
+              for (const kw of ['获取体力', '购买体力', '灵光短剑', '确认支付', '立即充值']) {
+                if (bodyTxt.includes(kw)) return 'kw:' + kw;
+              }
+              return null;
+            }""")
+        except Exception:
+            return None
+
     def wait_fight(self, timeout=30):
-        for _ in range(timeout * 2):
+        self._last_refresh_hint = False
+        self._last_pay_modal = None
+        for step in range(timeout * 2):
             time.sleep(0.5)
             try:
                 if self.page.evaluate(JS_HAS_FIGHT):
                     return True
+                if step >= 1:
+                    pay_hit = self.detect_pay_modal()
+                    if pay_hit:
+                        self._last_pay_modal = pay_hit
+                        return False
+                if step >= 4 and step % 4 == 0:
+                    hint = self.page.evaluate(
+                        "() => (document.body && document.body.innerText || '').includes('请刷新直播间')")
+                    if hint:
+                        self._last_refresh_hint = True
+                        return False
             except Exception:
                 pass
         return False
@@ -1141,7 +2908,16 @@ class MagicKnightBot:
         if not b:
             return False
         css = self.page.evaluate(JS_WORLD_TO_CSS, b["wp"])
-        self.page.mouse.click(css[0], css[1])
+        x, y = css[0], css[1]
+        win_w = css[2] if len(css) > 2 else 0
+        win_h = css[3] if len(css) > 3 else 0
+        out_of_view = bool(win_w and win_h and (x < 0 or y < 0 or x > win_w or y > win_h))
+        if not out_of_view:
+            self.page.mouse.click(x, y)
+        else:
+            res = self.page.evaluate(JS_COCOS_BTN_CLICK, {"popup": popup, "btn": b["name"]})
+            log("  按钮坐标超出可视区域(%.0f, %.0f / %dx%d)，改用 Cocos 事件触发: %s"
+                % (x, y, win_w, win_h, res))
         self._last_btn = b["name"]
         log("  点击弹窗[%s] 按钮=%s 文字='%s'" % (popup, b["name"], b.get("label", "")))
         return True
@@ -1156,10 +2932,26 @@ class MagicKnightBot:
     #   陨石 cd→0+num5、龙卷风 num 1→5、魔法球 cd→0.1、飞镖/寒冰箭 pierce 无限…
     #   所以「能把技能顶到 6 级的卡」永远是最优解（用户 2026-09-09 指定）。
     SKILL_TIER = {
-        "闪电": 95, "炸弹": 95, "胡萝卜": 95, "激光": 95, "陨石": 95,
+        "闪电": 95, "炸弹": 95, "胡萝卜": 95, "回旋镖": 95, "激光": 95, "陨石": 95,
         "龙卷风": 92, "魔法球": 92, "飞镖": 92, "寒冰箭": 90,
-        "火球": 86, "剑": 86, "月光斩": 86, "毒液": 84, "立场": 84,
+        "火球": 86, "剑": 86, "月光斩": 86, "毒液": 84, "立场": 84, "力场": 84,
         "反射粒子": 84, "宝石": 82,
+    }
+    ULTIMATE_TO_BASE = {
+        "烈焰狂鲨": "火球",
+        "毁灭流星": "陨石",
+        "震天爆弹": "炸弹",
+        "银月裂空": "月光斩",
+        "水晶射线": "激光",
+        "手里剑": "飞镖",
+        "九天奔雷": "闪电",
+        "极致璀璨": "反射粒子",
+        "六脉神剑": "剑",
+        "金胡萝卜": "胡萝卜",
+        "绝对冰破": "寒冰箭",
+        "剧毒腐蚀": "毒液",
+        "无尽": "立场",
+        "元气弹": "魔法球",
     }
     # 升级类型加成（同一技能内比较用）
     UPGRADE_BONUS = (
@@ -1172,20 +2964,31 @@ class MagicKnightBot:
     )
     PASSIVE_ATK = "攻击力"
     PASSIVE_HP = ("生命值上限",)
+    PASSIVE_KEYWORDS = ("攻击力", "生命值上限", "移动速度", "移速", "经验拾取范围", "拾取范围", "速度提升")
     SKILL_BLACKLIST = ("经验拾取范围", "拾取范围", "移动速度", "移速", "速度提升")
 
     @staticmethod
     def match_skill_name(text):
-        """卡片文本 -> 技能中文名（取最长前缀匹配）"""
+        """卡片文本 -> 技能中文名（支持基础技能名与终极形态映射）"""
         best = None
         for name in MagicKnightBot.SKILL_TIER:
             if text.startswith(name) and (best is None or len(name) > len(best)):
                 best = name
-        return best
+        if best is not None:
+            return "胡萝卜" if best == "回旋镖" else best
+        best_ult = None
+        for ult_name, base_name in MagicKnightBot.ULTIMATE_TO_BASE.items():
+            if text.startswith(ult_name) and (best_ult is None or len(ult_name) > len(best_ult)):
+                best_ult = base_name
+        return best_ult
 
-    def score_card(self, text, level, is_new, n_active, n_passive, max_flag):
+    @classmethod
+    def is_passive_card(cls, text):
+        return cls.match_skill_name(text) is None and any(k in text for k in cls.PASSIVE_KEYWORDS)
+
+    def score_card_default(self, text, level, is_new, n_active, n_passive, max_flag):
         """
-        升级三选一 v3（2026-09-09）：
+        默认选卡策略（v3）：
         1) MAX 卡（选后技能直接到 6 级）= 无条件最高优先，立刻选
         2) 已满级(6)的技能卡 = 纯浪费，永不选
         3) 新技能：主动槽 5 个满后无效 -> 降权；否则按技能强度给分
@@ -1206,7 +3009,7 @@ class MagicKnightBot:
             return -50
         if any(w in text for w in self.SKILL_BLACKLIST):
             return -100
-        if level >= MAX_SKILL_LEVEL:
+        if level >= MAX_SKILL_LEVEL and not max_flag:
             return -900                    # 已满级(6)，选了没收益
         if max_flag:
             return 100000 + self.SKILL_TIER.get(name, 70)   # 出现就立刻选（用户指定）
@@ -1224,6 +3027,90 @@ class MagicKnightBot:
                 s += sc
                 break
         return s
+
+    def score_card(self, text, level, is_new, n_active, n_passive, max_flag):
+        """技能选卡策略分发：default（默认） / weekly_achievement（周成就图鉴优先）"""
+        base = self.score_card_default(text, level, is_new, n_active, n_passive, max_flag)
+        if self.active_skill_strategy != "weekly_achievement" or not self.weekly_skill_counts:
+            return base
+
+        name = self.match_skill_name(text)
+        is_ult = ("终极形态" in text) or bool(max_flag)
+        # 满级废卡或主动槽已满的新主动技能，直接拦截避免浪费卡槽
+        if level >= MAX_SKILL_LEVEL and not is_ult:
+            return -900
+        if name is not None and is_new and n_active >= MAX_ACTIVE_NUM:
+            return -800
+
+        # 规则 3：被动技能后置（加攻击/生命/移速/拾取范围等统一放在最后面）
+        if self.is_passive_card(text):
+            if n_passive >= MAX_PASSIVE_NUM:
+                return -800
+            if self.PASSIVE_ATK in text:
+                return 60
+            if any(w in text for w in self.PASSIVE_HP):
+                return 30
+            return 10
+
+        # 规则 4：未知技能（不在已知主动/被动列表）不要优先选，得分低于已知有效主动技能
+        if name is None:
+            if is_new and n_active >= MAX_ACTIVE_NUM:
+                return -800
+            return 400
+
+        # 规则 1 & 2：已知主动技能 —— 周图鉴未完成优先，且同梯队内快满级（等级越高/终极形态）越优先
+        cnt = self.weekly_skill_counts.get(name)
+        is_incomplete = (cnt is not None and cnt < 30)
+        tier_base = 200000 if is_incomplete else 10000
+        if is_ult or level >= MAX_SKILL_LEVEL - 1:
+            near_max_bonus = 60000
+        else:
+            near_max_bonus = max(0, level) * 8000
+        gap_bonus = (30 - cnt) * 100 if is_incomplete else 0
+        return tier_base + near_max_bonus + gap_bonus + max(0, base * 0.2)
+
+    def _get_skill_archive_entry(self, key, skill_type=None):
+        """获取或初始化局内技能档案条目，确保字段完整避免 KeyError"""
+        if not hasattr(self, "_skill_archive") or self._skill_archive is None:
+            self._skill_archive = {}
+        ar = self._skill_archive.setdefault(
+            key, {"type": skill_type, "seen": 0, "picked": 0,
+                  "maxLevel": 0, "levels": [], "samples": []})
+        if ar.get("type") is None and skill_type is not None:
+            ar["type"] = skill_type
+        ar.setdefault("levels", [])
+        ar.setdefault("samples", [])
+        return ar
+
+    def _record_unknown_skills(self, items):
+        """将未收录的未知技能持久化记录到 logs/unknown_skills.json"""
+        try:
+            os.makedirs(LOGDIR, exist_ok=True)
+            path = os.path.join(LOGDIR, "unknown_skills.json")
+            data = {"updated_at": "", "unknown": {}}
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                    if isinstance(loaded, dict) and isinstance(loaded.get("unknown"), dict):
+                        data = loaded
+            unk = data.setdefault("unknown", {})
+            now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+            for text, picked in items:
+                if not text:
+                    continue
+                is_new_unk = text not in unk
+                cur = unk.setdefault(text, {"first_seen": now_str, "last_seen": now_str, "seen": 0, "picked": 0})
+                cur["last_seen"] = now_str
+                cur["seen"] = int(cur.get("seen") or 0) + 1
+                if picked:
+                    cur["picked"] = int(cur.get("picked") or 0) + 1
+                if is_new_unk:
+                    log("  [未知技能] 已记录（不优先选）: %s" % text[:48])
+            data["updated_at"] = now_str
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
 
     def pick_skill_card(self, battle_log):
         cards = None
@@ -1249,6 +3136,8 @@ class MagicKnightBot:
         lvl_by_type = {}
         for a in actives:
             if a.get("name"):
+                nm_a = "胡萝卜" if a["name"] == "回旋镖" else a["name"]
+                lvl_by_name[nm_a] = a.get("level") or 0
                 lvl_by_name[a["name"]] = a.get("level") or 0
             if a.get("type") is not None:
                 lvl_by_type[a["type"]] = a.get("level") or 0
@@ -1272,7 +3161,14 @@ class MagicKnightBot:
                 level = max(1, c["stars"] - 1)
             else:
                 level = lvl_by_name.get(name, 0) if name else sv
-            is_new = (badge == "new") or (bool(i < len(chs)) and not chs[i].get("have"))
+            if i < len(chs):
+                is_new = (badge == "new") or (not chs[i].get("have"))
+            elif badge in ("stars", "max") or ("终极形态" in text):
+                is_new = False
+            elif name:
+                is_new = (badge == "new") or (name not in lvl_by_name)
+            else:
+                is_new = (badge == "new")
             s = self.score_card(text, level, is_new, n_active, n_passive,
                                 c.get("max") or ("终极形态" in text))
             scored.append((s, -c["idx"], c, is_new, level, name, badge))
@@ -1281,28 +3177,172 @@ class MagicKnightBot:
         idx = top[2]["idx"]
         css = self.page.evaluate(JS_WORLD_TO_CSS, top[2]["wp"])
         self.page.mouse.click(css[0], css[1])
-        tag = "MAX" if top[0] >= 10000 else ("新" if top[3] else "升%d" % top[4])
-        log("  升级选卡 #%d [%s] %s  (score=%d lv=%s %s)" %
-            (idx, tag, top[2]["text"][:36], top[0], top[4], top[6] or "-"))
+        is_max_pick = bool(top[2].get("max") or ("终极形态" in top[2]["text"]) or top[4] >= MAX_SKILL_LEVEL - 1)
+        tag = "MAX" if is_max_pick else ("新" if top[3] else "升%d" % top[4])
+        log("  升级选卡 #%d [%s] %s  (score=%d lv=%s %s 已选=%d/%d)" %
+            (idx, tag, top[2]["text"][:36], top[0], top[4], top[6] or "-", n_active, MAX_ACTIVE_NUM))
         battle_log.append({"ev": "levelup", "pick": idx, "text": top[2]["text"],
-                           "score": top[0], "max": top[0] >= 10000,
+                           "score": top[0], "max": is_max_pick,
                            "all": [c["text"][:40] for c in cards], "ts": time.time()})
-        for c in cards:
-            key = c["text"][:16]
-            ar = self._skill_archive.setdefault(
-                key, {"type": None, "seen": 0, "picked": 0, "maxLevel": 0, "levels": []})
+        unknown_seen = []
+        for i, c in enumerate(cards):
+            raw_t = c["text"]
+            matched_nm = self.match_skill_name(raw_t)
+            nm = matched_nm or (raw_t.split("\n")[0].strip()[:12])
+            if matched_nm is None and not self.is_passive_card(raw_t):
+                unknown_seen.append((raw_t.replace("\n", " ").strip()[:80], c["idx"] == idx))
+            st_type = chs[i].get("skillType") if i < len(chs) else None
+            ar = self._get_skill_archive_entry(nm, st_type)
             ar["seen"] += 1
             if c["idx"] == idx:
                 ar["picked"] += 1
+            smp = raw_t.replace("\n", " ").strip()[:48]
+            smps = ar["samples"]
+            if smp and smp not in smps and len(smps) < 4:
+                smps.append(smp)
+        if unknown_seen:
+            self._record_unknown_skills(unknown_seen)
         self._log_data({"ev": "skill_option", "ts": time.time(),
                         "options": [{"card": c["text"][:60],
                                      "score": next(x[0] for x in scored if x[2]["idx"] == c["idx"]),
                                      "picked": c["idx"] == idx} for c in cards],
                         "chosen": idx})
 
+    @staticmethod
+    def _parse_settle_label_nodes(nodes):
+        """按节点归属与世界坐标邻近度配对结算弹窗奖励，避免独立提示文本导致错位"""
+        import math
+
+        if not nodes:
+            return {}
+        SKIP_LBL = {"游戏胜利", "游戏失败", "获得过关奖励", "收下", "确定", "返回", "继续", "点击空白处关闭"}
+        res = {}
+        num_items = []
+        txt_items = []
+
+        for idx, it in enumerate(nodes):
+            if isinstance(it, str):
+                s = it.strip()
+                x, y, p, gp = float(idx * 20), 0.0, "", ""
+            elif isinstance(it, dict):
+                s = str(it.get("t") or "").strip()
+                try:
+                    x = float(it.get("x") or 0.0)
+                    y = float(it.get("y") or 0.0)
+                    if not (math.isfinite(x) and math.isfinite(y)):
+                        x, y = 0.0, 0.0
+                except Exception:
+                    x, y = 0.0, 0.0
+                p = str(it.get("p") or "")
+                gp = str(it.get("gp") or "")
+            else:
+                continue
+            if not s or s in SKIP_LBL or ":" in s or "：" in s:
+                continue
+            m_inline = re.match(r"^(.+?)\s*[x×]\s*(\d+(?:\.\d+)?)$", s)
+            if m_inline:
+                nm = normalize_reward_name(m_inline.group(1))
+                val = _norm_reward_num(m_inline.group(2))
+                if nm and val > 0:
+                    res[nm] = _norm_reward_num((res.get(nm, 0) or 0) + val)
+                continue
+            if re.fullmatch(r"\d+(?:\.\d+)?", s):
+                val = _norm_reward_num(s)
+                if val > 0:
+                    num_items.append((idx, val, x, y, p, gp))
+            else:
+                txt_items.append((idx, s, x, y, p, gp))
+
+        if not num_items or not txt_items:
+            return res
+
+        # 仅当所有节点均为纯字符串（无坐标与父节点信息）时，用保守相邻配对；否则用全局最小代价邻近配对
+        has_spatial = any(isinstance(it, dict) for it in nodes)
+        if not has_spatial:
+            used_t = set()
+            for ni, val, *_ in num_items:
+                best = None
+                for ti, s, *_ in txt_items:
+                    if ti in used_t:
+                        continue
+                    if abs(ti - ni) <= 1 and not s.endswith("...") and not s.endswith("…"):
+                        best = (abs(ti - ni), ti, s)
+                        break
+                if best:
+                    used_t.add(best[1])
+                    nm = normalize_reward_name(best[2])
+                    if nm:
+                        res[nm] = res.get(nm, 0) + val
+            return res
+
+        candidates = []
+        for ni, val, nx, ny, np, ngp in num_items:
+            for ti, s, tx, ty, tp, tgp in txt_items:
+                dist = math.hypot(nx - tx, ny - ty)
+                same_p = bool(np and np == tp)
+                same_gp = bool(ngp and ngp == tgp)
+                if not (same_p or same_gp) and dist > 160.0:
+                    continue
+                if (same_p or same_gp) and dist > 260.0:
+                    continue
+                cost = dist - (1000.0 if same_p else (400.0 if same_gp else 0.0))
+                if (s.endswith("...") or s.endswith("…")) and s not in REWARD_NAME_ALIASES:
+                    cost += 200.0
+                candidates.append((cost, ni, val, ti, s))
+
+        candidates.sort(key=lambda c: c[0])
+        used_n, used_t = set(), set()
+        for _, ni, val, ti, s in candidates:
+            if ni in used_n or ti in used_t:
+                continue
+            used_n.add(ni)
+            used_t.add(ti)
+            nm = normalize_reward_name(s)
+            if nm:
+                res[nm] = _norm_reward_num((res.get(nm, 0) or 0) + val)
+        return res
+
+    def _extract_settle_rewards(self):
+        """从 fightStop 结算弹窗提取本局奖励明细 {道具名: 数量}"""
+        try:
+            nodes = self.page.evaluate("""() => {
+              const s = cc.director.getScene(); let pp = null;
+              (function w(n){ if(pp||!n)return; if(n.name==='popupParent'){pp=n;return;} for(const c of (n.children||[]))w(c); })(s);
+              if (!pp) return [];
+              const pop = pp.children.find(c => c.name === 'fightStop' && c.activeInHierarchy);
+              if (!pop) return [];
+              const out = [];
+              (function walk(n, p, gp){
+                if (!n || !n.activeInHierarchy) return;
+                const pid = (p && (p.uuid || p._id || p.name)) ? String(p.uuid || p._id || p.name) : '';
+                const gpid = (gp && (gp.uuid || gp._id || gp.name)) ? String(gp.uuid || gp._id || gp.name) : '';
+                for (const c of (n.components||[])) {
+                  if (typeof c.string === 'string' && c.string.trim()) {
+                    let wx = 0, wy = 0;
+                    try {
+                      if (typeof n.convertToWorldSpaceAR === 'function' && window.cc && cc.v2) {
+                        const wp = n.convertToWorldSpaceAR(cc.v2(0, 0));
+                        wx = Number(wp.x || 0); wy = Number(wp.y || 0);
+                      }
+                    } catch(e) {}
+                    out.push({t: c.string.trim(), x: wx, y: wy, p: pid, gp: gpid});
+                  }
+                }
+                for (const ch of (n.children||[])) walk(ch, n, p);
+              })(pop, null, null);
+              return out;
+            }""")
+            return self._parse_settle_label_nodes(nodes)
+        except Exception:
+            return {}
+
     def handle_popups(self, pops, battle_log):
         self._popup_clicks = getattr(self, "_popup_clicks", {})
         for pop in pops:
+            if pop == "fightStop" and not getattr(self, "_last_settle_rewards", None):
+                sr = self._extract_settle_rewards()
+                if sr:
+                    self._last_settle_rewards = sr
             if pop == "fightUpLevel":
                 self.pick_skill_card(battle_log)
                 continue
@@ -1315,6 +3355,11 @@ class MagicKnightBot:
                 self.recover_home()
                 battle_log.append({"ev": "popup_stuck_reload", "popup": pop, "ts": time.time()})
                 return
+            if pop == "fightPause":
+                ok = self.popup_click(pop, prefer="secondary")
+                if not ok:
+                    self.popup_click(pop, prefer="free")
+                continue
             if re.search(r"revive|relive|fuhuo|revive", pop, re.I):
                 ok = self.popup_click(pop, prefer="secondary")
                 if not ok:
@@ -1384,12 +3429,17 @@ class MagicKnightBot:
 
     def run_battle(self, idx):
         log("=== 第 %d 局 ===" % idx)
+        mode_lbl = "无敌" if self.god else ("限伤" if self.limit_dmg else "常规躲避")
+        strat_lbl = "周成就优先" if self.active_skill_strategy == "weekly_achievement" else "默认策略"
+        init_cfg_lbl = " · ".join((mode_lbl, strat_lbl))
+        log_summary("第 %d 局对局开始（配置：%s）" % (idx, init_cfg_lbl))
         tsname = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         logfn = os.path.join(LOGDIR, "battle_%s.jsonl" % tsname)
         self._dfn = os.path.join(LOGDIR, "gamedata_%s.jsonl" % tsname)
         blog = []
         self._seen_popups = set()
         self._popup_clicks = {}
+        self._last_settle_rewards = {}
         self._skill_archive = {}     # 技能档案：name/type -> {seen, picked, maxLevel}
         self._bmax = {"kills": 0, "gold": 0}   # 局内击杀/金币峰值（局末 hud 会清空）
         if self.god:
@@ -1451,7 +3501,11 @@ class MagicKnightBot:
                 st = self.page.evaluate(JS_SNAPSHOT)
                 st["hud"] = self.page.evaluate(JS_HUD)
             except Exception as e:
-                log("快照失败:", str(e)[:80])
+                err_s = str(e)
+                log("快照失败:", err_s[:80])
+                if self.page.is_closed() or "closed" in err_s.lower():
+                    end_reason = "browser-closed"
+                    break
                 continue
             now = time.time()
             if now - last_dump >= 5:
@@ -1485,15 +3539,18 @@ class MagicKnightBot:
                     rec["skills"] = sk
                     for a in (sk.get("active") or []):
                         key = a.get("name") or ("type%d" % a.get("type"))
-                        ar = self._skill_archive.setdefault(
-                            key, {"type": a.get("type"), "seen": 0, "picked": 0,
-                                  "maxLevel": 0, "levels": []})
+                        ar = self._get_skill_archive_entry(key, a.get("type"))
                         ar["maxLevel"] = max(ar["maxLevel"], a.get("level") or 0)
                         if a.get("level") not in ar["levels"]:
                             ar["levels"].append(a.get("level"))
                 self._log_data(rec)
             if st.get("popups"):
                 self.handle_popups(st["popups"], blog)
+            else:
+                try:
+                    self.page.evaluate("() => { if (window.cc && cc.game && cc.game.isPaused && cc.game.isPaused()) cc.game.resume(); }")
+                except Exception:
+                    pass
             if not st.get("fight"):
                 end_reason = "fight-gone"
                 break
@@ -1520,7 +3577,7 @@ class MagicKnightBot:
                                                  int(str(hud["gold"]).replace(",", "")))
                 except Exception:
                     pass
-                log("  局内 分钟=%s 击杀=%s 金币=%s 敌人=%s 最近=%s Boss=%s(%s) 箱=%s 稀有=%s 距=%s 血=%s 无敌=%s 限伤=%s 弹窗=%s" %
+                log("  局内 分钟=%s 击杀=%s 骑士币=%s 敌人=%s 最近=%s Boss=%s(%s) 箱=%s 稀有=%s 距=%s 血=%s 无敌=%s 限伤=%s 弹窗=%s" %
                     (hud.get("timer"), hud.get("kills"), hud.get("gold"),
                      st.get("enemies"), st.get("nearest"),
                      st.get("bosses"), st.get("bossD"), st.get("chest"),
@@ -1542,9 +3599,37 @@ class MagicKnightBot:
         # 技能档案汇总（本局出现过的所有技能：出现/被选/最高级）
         arc = [{"skill": k, "type": v["type"], "seen": v["seen"],
                 "picked": v["picked"], "maxLevel": v["maxLevel"],
-                "levels": sorted(v["levels"])} for k, v in self._skill_archive.items()]
+                "levels": sorted(v["levels"]), "samples": v.get("samples") or []}
+               for k, v in self._skill_archive.items()]
         self._log_data({"ev": "skill_archive", "battleId": st.get("battleId"),
                         "reason": end_reason, "archive": arc, "ts": time.time()})
+        # 持久化所有可选取技能名称汇总至 logs/skills_catalog.json
+        try:
+            cat_path = os.path.join(LOGDIR, "skills_catalog.json")
+            cat = {"updated_at": "", "skills": {}}
+            if os.path.isfile(cat_path):
+                with open(cat_path, "r", encoding="utf-8") as cf:
+                    loaded = json.load(cf)
+                    if isinstance(loaded, dict) and isinstance(loaded.get("skills"), dict):
+                        cat = loaded
+            sk_map = cat.setdefault("skills", {})
+            for item in arc:
+                sk = item["skill"]
+                cur = sk_map.setdefault(sk, {"type": item["type"], "seen": 0, "picked": 0, "maxLevel": 0, "samples": []})
+                if cur.get("type") is None and item["type"] is not None:
+                    cur["type"] = item["type"]
+                cur["seen"] = int(cur.get("seen") or 0) + int(item["seen"] or 0)
+                cur["picked"] = int(cur.get("picked") or 0) + int(item["picked"] or 0)
+                cur["maxLevel"] = max(int(cur.get("maxLevel") or 0), int(item["maxLevel"] or 0))
+                smps = cur.setdefault("samples", [])
+                for smp in item.get("samples") or []:
+                    if smp not in smps and len(smps) < 5:
+                        smps.append(smp)
+            cat["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with open(cat_path, "w", encoding="utf-8") as cf:
+                json.dump(cat, cf, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
         # ---- 每局技能搭配记录：build + 结局，跨局累积到 logs/builds.jsonl ----
         last_skills = getattr(self, "_last_skills", None) or {}
         active_now = {(a.get("name") or ("type%d" % a.get("type"))): (a.get("level") or 0)
@@ -1568,7 +3653,7 @@ class MagicKnightBot:
                 f.write(json.dumps(build_rec, ensure_ascii=False) + "\n")
         except Exception:
             pass
-        log("搭配存档: %s | %s 击杀=%s 金币=%s | %s" % (
+        log("搭配存档: %s | %s 击杀=%s 骑士币=%s | %s" % (
             "胜" if is_victory else "败" if end_reason == "fight-gone" else end_reason,
             round(time.time() - t0), kills, gold,
             ", ".join("%s(%d)" % (k, v) for k, v in sorted(active_now.items(),
@@ -1585,39 +3670,174 @@ class MagicKnightBot:
             self.handle_popups(pops, blog)
             time.sleep(1.5)
 
+        # Hook A：记录本局明细并累加对局结算奖励
+        settle_rewards = dict(getattr(self, "_last_settle_rewards", None) or {})
+        if not settle_rewards and gold:
+            try:
+                g_num = int(str(gold).replace(",", ""))
+                if g_num > 0:
+                    settle_rewards["局内骑士币"] = g_num
+            except Exception:
+                pass
+        mode_lbl = "无敌" if self.god else ("限伤" if self.limit_dmg else "常规躲避")
+        strat_lbl = "周成就优先" if self.active_skill_strategy == "weekly_achievement" else "默认策略"
+        stage_lbl = ("第%s关" % st.get("stage")) if st.get("stage") else ""
+        cfg_lbl = " · ".join(x for x in (mode_lbl, strat_lbl, stage_lbl) if x)
+        record_battle_stats(
+            uid=self.uid,
+            nn=self.nn,
+            start_ts=t0,
+            duration_sec=time.time() - t0,
+            config_label=cfg_lbl,
+            rewards=settle_rewards,
+            victory=is_victory,
+        )
+        rew_txt = format_rewards(settle_rewards) if settle_rewards else "无掉落"
+        log_summary("第 %d 局对局结束（%s），获得奖励：%s" % (idx, "胜" if is_victory else "结束", rew_txt))
+
     # ---------- 主循环 ----------
+    def _fetch_hero_list(self):
+        """在首页静默查询英雄列表，返回 (main_hid, unlocked_heroes) 或 (None, [])。"""
+        try:
+            hcid = int(self.current_hcid or 4)
+            res = self.page.evaluate("""async ({rid, hcid}) => {
+              try {
+                const r = await fetch(`/japi/revenuenc/web/acthero/hero/list?activityId=0&rid=${rid}&hcid=${hcid}`, {credentials: 'include'});
+                const j = await r.json();
+                if (!j || j.error !== 0 || !j.data) return {ok: false};
+                const unlocked = [];
+                for (const it of (j.data.list || [])) {
+                  if (it && Number(it.unlockStatus) === 2 && it.hero && it.hero.hid) {
+                    unlocked.push({
+                      hid: Number(it.hero.hid),
+                      hcid: Number(it.hero.hcid || it.hcid || 0),
+                      level: Number(it.hero.level || 1),
+                    });
+                  }
+                }
+                return {ok: true, mainHid: Number(j.data.mainHid || 0), unlocked};
+              } catch (e) {
+                return {ok: false};
+              }
+            }""", {"rid": int(self.rid), "hcid": hcid})
+            if res and res.get("ok"):
+                return int(res.get("mainHid") or 0), res.get("unlocked") or []
+        except Exception:
+            pass
+        return None, []
+
+    def _switch_main_hero(self, hid):
+        """在首页静默切换出战英雄，返回 True/False。"""
+        try:
+            res = self.page.evaluate("""async ({rid, hid}) => {
+              try {
+                const m = document.cookie.match(/(?:^|;\\s*)acf_ccn=([^;]+)/);
+                const ctn = m ? decodeURIComponent(m[1]) : '';
+                const body = new URLSearchParams({
+                  ctn, activityId: '0', rid: String(rid), hid: String(hid),
+                });
+                const r = await fetch('/japi/revenuenc/web/acthero/hero/switchMain', {
+                  method: 'POST',
+                  credentials: 'include',
+                  headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                  body: body.toString(),
+                });
+                const j = await r.json();
+                return !!(j && j.error === 0);
+              } catch (e) {
+                return false;
+              }
+            }""", {"rid": int(self.rid), "hid": int(hid)})
+            if res:
+                self.current_hid = int(hid)
+                return True
+        except Exception:
+            pass
+        return False
+
+    def ensure_hero_for_weekly_achievement(self):
+        """英雄策略「成就优先」：优先静默切换到每周成就尚未完成的已解锁英雄。"""
+        if self.hero_strategy != "achievement_priority":
+            return False
+        w_lst, _ = self._fetch_achievement_lists()
+        main_hid, unlocked = self._fetch_hero_list()
+        if w_lst is None or not unlocked:
+            return False
+        hero_prog = {}
+        for it in w_lst:
+            if int(it.get("bizType") or 0) == 311:
+                hcid = int(it.get("id") or 0)
+                dets = it.get("detail") or []
+                cur = max((int(d.get("cur") or 0) for d in dets), default=0)
+                target = max((int(d.get("curMax") or 0) for d in dets), default=0) or 30
+                hero_prog[hcid] = (cur, target)
+        unfinished = []
+        for h in unlocked:
+            cur, target = hero_prog.get(h["hcid"], (0, 30))
+            if cur < target:
+                unfinished.append((cur, target, h))
+        if not unfinished:
+            log("英雄成就策略：所有已解锁英雄本周成就均已完成，保持当前出战英雄")
+            return False
+        unfinished.sort(key=lambda x: (0 if x[0] > 0 else 1, x[1] - x[0], -x[2]["level"], x[2]["hcid"]))
+        cur, target, best = unfinished[0]
+        if main_hid and best["hid"] == main_hid:
+            log("英雄成就策略：当前出战英雄 hcid=%d 本周成就 %d/%d（未完成），无需切换"
+                % (best["hcid"], cur, target))
+            return False
+        if self._switch_main_hero(best["hid"]):
+            self.current_hcid = best["hcid"]
+            log("英雄切换[成就优先]: 切换至 hcid=%d (Lv.%d, 本周成就 %d/%d)"
+                % (best["hcid"], best["level"], cur, target))
+            log_summary("成就优先切换英雄：hcid=%d（本周 %d/%d）" % (best["hcid"], cur, target))
+            self.open_panel()
+            return True
+        return False
+
     def run(self):
         self.start_browser()
         try:
             self.open_panel()
+            self.dismiss_notice()
+            if self.auto_claim_daily:
+                self.claim_daily_tasks()
+            if self.auto_claim_ach or self.skill_strategy == "weekly_achievement":
+                self.claim_achievements(claim=self.auto_claim_ach)
+            self._reset_play_cycle()
             idx = 0
             fail = 0
+            no_fight_fail = 0
             while True:
-                if self._stop:
-                    log("收到停止信号，退出")
+                if self._stop or self._stop_after_round or self.page.is_closed():
+                    log_summary("收到停止信号或浏览器已关闭，退出挂机")
                     break
                 if self.rounds and idx >= self.rounds:
-                    log("已完成 %d 局，退出" % self.rounds)
+                    if self.round_mode == "custom":
+                        log_summary("已完成自定义目标局数（%d 局），自动退出挂机" % self.rounds)
+                    else:
+                        log_summary("已完成 %d 局，退出挂机" % self.rounds)
+                    break
+                if self._should_rest():
+                    self.rest_break()
+                    continue
+                if self.free_left is not None and self.free_left <= 0:
+                    log_summary("每日体力已用完（剩余 0），自动结束挂机")
+                    break
+                pay_hit = self.detect_pay_modal()
+                if pay_hit:
+                    log_summary("检测到付费/购买体力窗口（%s），执行不碰付费兜底策略，自动退出挂机" % pay_hit)
+                    self.sh("pay_modal_blocked")
                     break
                 self.dismiss_notice()      # 公告浮层会盖住「开始游戏」，开下一把前先清掉
+                if self.hero_strategy == "achievement_priority":
+                    self.ensure_hero_for_weekly_achievement()
+                    self.dismiss_notice()
                 res = self.click_start()
                 if res == "ok":
                     fail = 0
                 elif isinstance(res, tuple) and res[0] == "cost":
-                    need = res[1]
-                    coin = self.coin if self.coin is not None else self.refresh_coin()
-                    if coin is None:
-                        log("无法获取骑士币余额，重载刷新")
-                        self.refresh_coin()
-                        coin = self.coin
-                    if coin is not None and coin >= need:
-                        log("免费次数已用完，用骑士币开一局（余额 %s ≥ %d）" % (coin, need))
-                        self.page.evaluate(CLICK_START_JS)
-                        fail = 0
-                    else:
-                        log("骑士币不足（余额 %s < 所需 %d），自动停止挂机" % (coin, need))
-                        self.sh("coin_not_enough")
-                        break
+                    log_summary("每日体力已用完（按钮提示需付费/兑换），自动结束挂机")
+                    break
                 else:
                     # 按钮未找到：公告浮层 / 战斗中接管 / 界面异常恢复 / 次数耗尽
                     if self.dismiss_notice():
@@ -1634,12 +3854,22 @@ class MagicKnightBot:
                         self.sh("start_fail_%d" % idx)
                         self.recover_home()
                     elif fail >= 12:
-                        log("连续 %d 次无法开始，判定异常，退出" % fail)
+                        log_summary("连续 %d 次无法开始，判定异常，退出挂机" % fail)
                         break
                     time.sleep(8)
                     continue
                 if not self.wait_fight(35):
-                    log("35 秒未进入战斗（弹窗拦截/卡界面），截图排查")
+                    pay_hit = getattr(self, "_last_pay_modal", None) or self.detect_pay_modal()
+                    if pay_hit:
+                        log_summary("检测到付费/购买体力窗口（%s），执行不碰付费兜底策略，自动退出挂机" % pay_hit)
+                        self.sh("pay_modal_blocked")
+                        break
+                    no_fight_fail += 1
+                    need_refresh = bool(getattr(self, "_last_refresh_hint", False))
+                    if need_refresh:
+                        log("检测到「请刷新直播间开始游戏」提示，重载面板恢复（第 %d 次）" % no_fight_fail)
+                    else:
+                        log("35 秒未进入战斗（弹窗拦截/体力不足/卡界面，第 %d 次），截图排查" % no_fight_fail)
                     self.sh("no_fight_%d" % idx)
                     try:
                         pops = self.page.evaluate(JS_ACTIVE_POPUPS)
@@ -1647,18 +3877,44 @@ class MagicKnightBot:
                             self.handle_popups(pops, [])
                     except Exception:
                         pass
-                    time.sleep(10)
+                    if no_fight_fail >= 6:
+                        log_summary("连续 %d 次无法进入战斗（可能体力耗尽或页面异常），自动停止" % no_fight_fail)
+                        break
+                    if need_refresh or no_fight_fail in (2, 4):
+                        self.recover_home()
+                    else:
+                        time.sleep(6)
                     continue
+                no_fight_fail = 0
                 idx += 1
                 self.run_battle(idx)
                 time.sleep(5)
+                if self.auto_claim_daily or self._manual_claim_pending:
+                    self._manual_claim_pending = False
+                    self.claim_daily_tasks()
+                if self.auto_claim_ach or self._manual_claim_ach_pending:
+                    self._manual_claim_ach_pending = False
+                    self.claim_achievements(claim=True)
                 if self.rounds and idx >= self.rounds:
                     continue                 # 已是最后一局，不必等待
                 if self._stop:
                     break
-                self.round_gap()             # 随机间隔（未设置则立即开下一把）
+                if self._stop_after_round:
+                    log_summary("本局已完成并结算，按预约「本局完成后停止」退出挂机")
+                    break
+                if self._should_rest():
+                    self.rest_break()
+                    continue
+                self.round_gap()             # 随机间隔（秒，未设置则立即开下一把）
+                if self._stop or self._stop_after_round:
+                    break
+                if self._should_rest():
+                    self.rest_break()
         except KeyboardInterrupt:
-            log("手动停止")
+            log_summary("手动停止")
+        except Exception as e:
+            log_exc("挂机主循环异常", e)
+            raise
         finally:
             self.stop()
 
@@ -1673,8 +3929,20 @@ def kill_stale_chrome():
                     "Where-Object { $_.CommandLine -like '*%s*' };"
                     "if ($p) { $p | ForEach-Object { "
                     "Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }" % PROFILE)
-        subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                        "-File", ps1], capture_output=True, timeout=30)
+        si = None
+        flags = 0
+        if sys.platform == "win32":
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = subprocess.SW_HIDE
+        subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1],
+            capture_output=True,
+            timeout=30,
+            creationflags=flags,
+            startupinfo=si,
+        )
     except Exception:
         pass
 
@@ -1687,18 +3955,41 @@ def open_login(timeout=900):
     if not CHROME:
         raise RuntimeError("未检测到 Chrome/Edge 浏览器，请先安装 Google Chrome")
     kill_stale_chrome()
+    ensure_playwright_driver()
     pw = sync_playwright().start()
-    ctx, exe = launch_persistent(pw, PROFILE, headless=False, viewport=(1360, 900))
+    ctx, exe = launch_persistent(pw, PROFILE, headless=False, viewport=(1360, 900), window_size=(1376, 980))
     log("登录窗口使用的浏览器: %s" % exe)
     try:
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto("https://www.douyu.com", timeout=60000)
         log("已打开登录窗口：请在浏览器里登录斗鱼，登录后直接关闭浏览器窗口即可")
         t0 = time.time()
+        last_uid, last_nn = "", ""
         while time.time() - t0 < timeout:
             try:
-                # 等 context close 事件（用户关掉浏览器窗口即触发），5 秒一轮
-                ctx.wait_for_event("close", timeout=5000)
+                import urllib.parse
+                cookies = ctx.cookies("https://www.douyu.com")
+                ck_map = {c.get("name"): c.get("value") for c in (cookies or []) if c.get("name")}
+                uid = str(ck_map.get("acf_uid") or "").strip()
+                nn = urllib.parse.unquote(str(ck_map.get("acf_nickname") or ck_map.get("acf_username") or "")).strip()
+                if uid and (uid != last_uid or nn != last_nn):
+                    last_uid, last_nn = uid, nn
+                    set_current_account(uid, nn)
+                    try:
+                        pinfo = page.evaluate("""() => fetch(
+                            'https://www.douyu.com/japi/revenuenc/web/acthero/basics/panelInfo',
+                            {credentials:'include'}
+                        ).then(r => r.json()).catch(() => null)""")
+                        avt = ((pinfo or {}).get("data") or {}).get("avt")
+                        if avt:
+                            fetch_and_save_avatar(uid, avt)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                # 等 context close 事件（用户关掉浏览器窗口即触发），3 秒一轮
+                ctx.wait_for_event("close", timeout=3000)
                 break
             except PWTimeoutError:
                 continue                       # 还没关，继续等
@@ -1716,35 +4007,105 @@ def open_login(timeout=900):
     log("登录窗口已关闭，登录态已保存到 %s" % PROFILE)
 
 
+def claim_daily_rewards_standalone(rid=DEFAULT_RID):
+    """未启动挂机时独立执行一次每日奖励检测与领取（与自动领取共用同一套核心逻辑）"""
+    kill_stale_chrome()
+    b = MagicKnightBot(rid=rid, rounds=0, auto_claim_daily=True, auto_claim_ach=False)
+    b.start_browser()
+    try:
+        b.open_panel()
+        b.dismiss_notice()
+        return b.claim_daily_tasks(timeout=15, manual=True)
+    finally:
+        b.stop()
+
+
+def claim_achievement_rewards_standalone(rid=DEFAULT_RID):
+    """未启动挂机时独立执行一次图鉴奖励检测与领取（与自动领取共用同一套核心逻辑）"""
+    kill_stale_chrome()
+    b = MagicKnightBot(rid=rid, rounds=0, auto_claim_daily=False, auto_claim_ach=True)
+    b.start_browser()
+    try:
+        b.open_panel()
+        b.dismiss_notice()
+        return b.claim_achievements(claim=True, manual=True)
+    finally:
+        b.stop()
+
+
+def get_login_account_info():
+    """获取当前已登录斗鱼账号信息 {'uid': ..., 'nn': ..., 'avatar': ...}，未登录返回 None"""
+    if not has_login():
+        return None
+    st = get_current_account_stats()
+    uid = str(st.get("uid") or "").strip()
+    nn = str(st.get("nn") or "").strip()
+    if uid == "default":
+        uid = ""
+    if nn in ("default", "未登录账号"):
+        nn = ""
+    return {"uid": uid, "nn": nn, "avatar": get_avatar_path(uid)}
+
+
 def has_login():
-    """粗判：profile 里是否已存在斗鱼登录 cookie（acf_uid）"""
-    # Chrome 新旧版本路径不同：Default/Cookies 或 Default/Network/Cookies
-    for p in (os.path.join(PROFILE, "Default", "Cookies"),
-              os.path.join(PROFILE, "Default", "Network", "Cookies")):
-        if not os.path.isfile(p):
-            continue
-        try:
-            with open(p, "rb") as f:
-                if b"acf_uid" in f.read():
-                    return True
-        except Exception:
-            pass
+    """粗判：profile 里是否已存在斗鱼登录 cookie（acf_uid）。
+
+    注意：Chrome 运行期间可能对 Cookies SQLite 加锁（PermissionError）或尚未将 WAL
+    刷入主文件，因此需同时检查 `-wal`，并在文件被锁时结合已保存的有效账号兜底。
+    """
+    locked_cookie_file = False
+    for base in (os.path.join(PROFILE, "Default", "Cookies"),
+                 os.path.join(PROFILE, "Default", "Network", "Cookies")):
+        for p in (base, base + "-wal"):
+            if not os.path.isfile(p):
+                continue
+            try:
+                with open(p, "rb") as f:
+                    if b"acf_uid" in f.read():
+                        return True
+            except PermissionError:
+                locked_cookie_file = True
+            except OSError:
+                locked_cookie_file = True
+            except Exception:
+                pass
+    if locked_cookie_file:
+        st = get_current_account_stats()
+        uid = str(st.get("uid") or "").strip()
+        if uid and uid != "default":
+            return True
     return False
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--rid", type=int, default=2561707, help="斗鱼房间号")
+    ap.add_argument("--rid", type=int, default=84452, help="斗鱼房间号")
     ap.add_argument("--rounds", type=int, default=0, help="局数上限，0=不限")
     ap.add_argument("--headless", action="store_true", help="无头模式")
     ap.add_argument("--no-move", action="store_true", help="只开局不走位")
     ap.add_argument("--god", action="store_true", help="无敌模式（setInvincible 常驻，真实免伤）")
     ap.add_argument("--limit-dmg", action="store_true",
                     help="限伤模式（每次受伤=总血量5%%~10%%，低于20%%立刻回满）")
-    ap.add_argument("--gap-min", type=float, default=0.0, help="两局之间随机等待下限（分钟），0=不等待")
-    ap.add_argument("--gap-max", type=float, default=0.0, help="两局之间随机等待上限（分钟），0=不等待")
+    ap.add_argument("--strategy", choices=["default", "weekly_achievement"], default="default",
+                    help="技能选择策略：default=默认策略，weekly_achievement=周成就优先")
+    ap.add_argument("--hero-strategy", choices=["default", "achievement_priority"], default="default",
+                    help="英雄选择策略：default=默认不切换，achievement_priority=成就优先切换未完成周成就英雄")
+    ap.add_argument("--auto-claim-daily", action="store_true", help="自动领取每日任务奖励")
+    ap.add_argument("--round-mode", choices=["unlimited_coin", "unlimited_free", "custom"],
+                    default=None, help="局数模式：unlimited_coin / unlimited_free / custom")
+    ap.add_argument("--gap-min", type=float, default=DEFAULT_GAP_MIN, help="两局之间随机等待下限（分钟），默认1")
+    ap.add_argument("--gap-max", type=float, default=DEFAULT_GAP_MAX, help="两局之间随机等待上限（分钟），默认3")
+    ap.add_argument("--play-min", type=float, default=DEFAULT_PLAY_MIN, help="连续对局时长下限（分钟），默认40")
+    ap.add_argument("--play-max", type=float, default=DEFAULT_PLAY_MAX, help="连续对局时长上限（分钟），默认60")
+    ap.add_argument("--rest-min", type=float, default=DEFAULT_REST_MIN, help="休息时长下限（分钟），默认5")
+    ap.add_argument("--rest-max", type=float, default=DEFAULT_REST_MAX, help="休息时长上限（分钟），默认20")
     args = ap.parse_args()
     MagicKnightBot(rid=args.rid, rounds=args.rounds,
                    headless=args.headless, no_move=args.no_move,
                    god=args.god, gap_min=args.gap_min, gap_max=args.gap_max,
-                   limit_dmg=args.limit_dmg).run()
+                   play_min=args.play_min, play_max=args.play_max,
+                   rest_min=args.rest_min, rest_max=args.rest_max,
+                   limit_dmg=args.limit_dmg, skill_strategy=args.strategy,
+                   hero_strategy=args.hero_strategy,
+                   auto_claim_daily=args.auto_claim_daily,
+                   round_mode=args.round_mode).run()

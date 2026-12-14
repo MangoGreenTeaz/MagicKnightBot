@@ -8,6 +8,12 @@ _build_tmp/
 
 # 登录态与运行数据（绝不入库）
 chrome_profile/
+chrome_profile_*/
+avatars/
+config.json
+daily_stats.json
+GEMINI.md
+_pack_*.txt
 魔法骑士自动挂机/chrome_profile/
 魔法骑士自动挂机/logs/
 魔法骑士自动挂机/run.log
