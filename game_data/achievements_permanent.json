@@ -1,0 +1,618 @@
+[
+  {
+    "kind": "英雄",
+    "name": "杰克船长",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "火球",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "小丑皇",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "小王子",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "安娜",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "小恶魔",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "兔子精",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "鲨鱼娘",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "外星人",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "白幽灵",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "九尾狐",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "小红帽",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "祖国人",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "英雄",
+    "name": "魔法师",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x2000"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x5000"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x10000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x20000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "剑",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "月光斩",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "飞镖",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "炸弹",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "胡萝卜",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "寒冰箭",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "毒液",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "闪电",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "魔法球",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "反射粒子",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "激光",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "龙卷风",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "立场",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  },
+  {
+    "kind": "技能",
+    "name": "陨石",
+    "tiers": [
+      {
+        "clears": 30,
+        "reward": "陪伴印章x800"
+      },
+      {
+        "clears": 50,
+        "reward": "陪伴印章x1500"
+      },
+      {
+        "clears": 100,
+        "reward": "陪伴印章x3000"
+      },
+      {
+        "clears": 200,
+        "reward": "陪伴印章x5000"
+      }
+    ]
+  }
+]

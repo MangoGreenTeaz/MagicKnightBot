@@ -33,981 +33,28 @@ SUMMARY_Q = queue.Queue()
 STATS_Q = queue.Queue()
 STATUS_Q = queue.Queue()
 
-# ---------------- 设计规范（统一商业浅色设计系统） ----------------
-LIGHT_THEME = {
-    "bg":           "#F4F6F9",   # 现代浅冷灰页面背景
-    "card":         "#FFFFFF",   # 卡片纯白背景
-    "card_hover":   "#F8FAFC",
-    "shadow":       "#E2E6EE",   # 轻微弥散投影
-    "border":       "#E5E7EB",   # 1px 细边框
-    "input_border": "#D1D5DB",   # 输入/下拉/复选框边框
-    "border_foc":   "#1677FF",   # Focus 主品牌蓝高亮
-    "input_bg":     "#FFFFFF",   # 扁平控件底色
-    "log_bg":       "#111827",   # 统一深色终端日志底色
-    "term_bg":      "#111827",   # 主界面 & 详细日志深色终端底色
-    "term_fg":      "#E5E7EB",   # 深色终端默认文字
-    "term_ts":      "#64748B",   # 深色终端时间戳
-    "term_win":     "#34D399",   # 深色终端成功高亮
-    "term_sys":     "#38BDF8",   # 深色终端系统提示
-    "term_err":     "#F87171",   # 深色终端异常报错
-    "term_pick":    "#FBBF24",   # 深色终端选卡高亮
-    "term_dim":     "#9CA3AF",   # 深色终端辅助文字
-    "term_sel_bg":  "#374151",   # 深色终端选中背景
-    "text":         "#111827",   # 主文字
-    "text_sub":     "#6B7280",   # 次级说明文字
-    "text_dim":     "#9CA3AF",   # 暗淡辅助文字
-    "primary":      "#1677FF",   # 主品牌色
-    "primary_hov":  "#0958D9",
-    "primary_fg":   "#FFFFFF",
-    "primary_soft": "#E6F4FF",
-    "success":      "#10B981",   # 运行中/成功绿
-    "success_hov":  "#059669",
-    "success_soft": "#ECFDF5",
-    "accent":       "#1677FF",
-    "accent_hov":   "#0958D9",
-    "accent_fg":    "#FFFFFF",
-    "danger":       "#EF4444",   # 危险/异常红
-    "danger_hov":   "#DC2626",
-    "danger_soft":  "#FEF2F2",
-    "warn":         "#F59E0B",   # 休息中/警告橙
-    "warn_soft":    "#FFFBEB",
-    "btn_sec":      "#FFFFFF",   # 次级白底按钮
-    "btn_sec_hov":  "#F9FAFB",
-    "btn_dis":      "#F3F4F6",
-    "btn_dis_fg":   "#9CA3AF",
-    "scroll_thumb": "#4B5563",
-    "scroll_hov":   "#6B7280",
-    "log_fg":       "#E5E7EB",
-    "tag_err":      "#F87171",
-    "tag_win":      "#34D399",
-    "tag_pick":     "#FBBF24",
-    "tag_sys":      "#38BDF8",
-    "tag_dim":      "#9CA3AF",
-}
-
-THEME = dict(LIGHT_THEME)
-
-FONT_TITLE = ("Microsoft YaHei UI", 14, "bold")
-FONT_CARD  = ("Microsoft YaHei UI", 10, "bold")
-FONT       = ("Microsoft YaHei UI", 10)
-FONT_B     = ("Microsoft YaHei UI", 10, "bold")
-FONT_SM    = ("Microsoft YaHei UI", 9)
-FONT_NUM   = ("Consolas", 11, "bold")
-FONT_MONO  = ("Consolas", 10)
-
-
-def _enable_dpi_awareness():
-    """在 Windows 高分屏下启用 DPI 感知（优先 Per-Monitor V2），保证文字与自绘元素清晰锐利"""
-    if sys.platform != "win32":
-        return
-    try:
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
-        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
-            return
-    except Exception:
-        pass
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
-
-
-def _get_dpi_scale():
-    """获取当前系统 DPI 缩放倍率（最小 1.0），用于动态乘算超采样目标尺寸"""
-    if sys.platform != "win32":
-        return 1.0
-    try:
-        dpi = ctypes.windll.user32.GetDpiForSystem()
-        if dpi and dpi > 0:
-            return max(1.0, float(dpi) / 96.0)
-    except Exception:
-        pass
-    return 1.0
-
-
-_AA_IMG_CACHE = {}
-
-
-def _hex_to_rgba(color, alpha=255):
-    """将 #RRGGBB 或 #RGB 颜色转为 (r, g, b, a) 元组"""
-    c = (color or "#000000").strip().lstrip("#")
-    if len(c) == 3:
-        c = "".join(ch * 2 for ch in c)
-    if len(c) != 6:
-        return (0, 0, 0, alpha)
-    return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), int(alpha))
-
-
-def _load_pil_font(px_size, bold=True):
-    """加载适配 Windows 的矢量字体，失败时回退默认字体"""
-    if not _HAS_PIL or ImageFont is None:
-        return None
-    candidates = (
-        ["msyhbd.ttc", "seguisb.ttf", "arialbd.ttf", "msyh.ttc", "segoeui.ttf"]
-        if bold
-        else ["msyh.ttc", "segoeui.ttf", "arial.ttf"]
-    )
-    for name in candidates:
-        try:
-            return ImageFont.truetype(name, max(8, int(round(px_size))))
-        except Exception:
-            continue
-    try:
-        return ImageFont.load_default()
-    except Exception:
-        return None
-
-
-def render_aa_image(size, draw_fn, scale=4):
-    """全局 4 倍超采样抗锯齿绘图工具：先在 size*scale*dpi 画布绘制再 LANCZOS 降采样为 PhotoImage"""
-    if not _HAS_PIL:
-        return None
-    w, h = (int(size), int(size)) if isinstance(size, (int, float)) else (int(size[0]), int(size[1]))
-    w, h = max(1, w), max(1, h)
-    dpi_scale = _get_dpi_scale()
-    eff_scale = max(float(scale), float(scale) * dpi_scale)
-    ss_w = max(w, int(round(w * eff_scale)))
-    ss_h = max(h, int(round(h * eff_scale)))
-    img = Image.new("RGBA", (ss_w, ss_h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw_fn(draw, ss_w, ss_h)
-    resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.LANCZOS)
-    out = img.resize((w, h), resampling)
-    return ImageTk.PhotoImage(out)
-
-
-def _round_rect(canvas, x1, y1, x2, y2, r, **kwargs):
-    """在 Canvas 上绘制平滑圆角矩形"""
-    r = max(1, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
-    pts = [
-        x1 + r, y1,
-        x2 - r, y1,
-        x2, y1,
-        x2, y1 + r,
-        x2, y2 - r,
-        x2, y2,
-        x2 - r, y2,
-        x1 + r, y2,
-        x1, y2,
-        x1, y2 - r,
-        x1, y1 + r,
-        x1, y1,
-    ]
-    return canvas.create_polygon(pts, smooth=True, **kwargs)
-
-
-class RoundedButton(tk.Canvas):
-    """自绘圆角按钮：支持悬停高亮、按下反馈、禁用状态与动态配色"""
-
-    def __init__(self, parent, text, command=None, width=120, height=36, radius=10,
-                 bg=THEME["btn_sec"], hover_bg=THEME["btn_sec_hov"], fg=THEME["text"],
-                 border=None, font=FONT_B, state="normal", dot_color=None):
-        parent_bg = parent.cget("bg") if isinstance(parent, (tk.Frame, tk.Canvas)) else THEME["bg"]
-        super().__init__(parent, width=width, height=height, bg=parent_bg,
-                         highlightthickness=0, bd=0, cursor="hand2" if state == "normal" else "arrow")
-        self._text = text
-        self._cmd = command
-        self._btn_w = width
-        self._btn_h = height
-        self._r = radius
-        self._bg = bg
-        self._hover_bg = hover_bg
-        self._fg = fg
-        self._border = border
-        self._font = font
-        self._state = state
-        self._dot_color = dot_color
-        self._hovered = False
-        self._pressed = False
-
-        self.bind("<Enter>", self._on_enter)
-        self.bind("<Leave>", self._on_leave)
-        self.bind("<ButtonPress-1>", self._on_press)
-        self.bind("<ButtonRelease-1>", self._on_release)
-        self.bind("<Configure>", self._on_resize)
-        self._draw()
-
-    def _on_resize(self, e):
-        if e.width > 10 and e.height > 10:
-            self._btn_w, self._btn_h = e.width, e.height
-            self._draw()
-
-    def _draw(self):
-        self.delete("all")
-        if self._state == "disabled":
-            fill = THEME["btn_dis"]
-            fg = THEME["btn_dis_fg"]
-            outline = THEME["btn_dis"]
-        else:
-            fill = self._hover_bg if (self._hovered or self._pressed) else self._bg
-            fg = self._fg
-            outline = self._border if self._border else fill
-
-        pad = 1 if self._pressed else 0
-        _round_rect(self, 1 + pad, 1 + pad, self._btn_w - 1 - pad, self._btn_h - 1 - pad,
-                    self._r, fill=fill, outline=outline, width=1)
-
-        if self._dot_color and self._state != "disabled":
-            cx, cy = 18, self._btn_h / 2
-            if _HAS_PIL:
-                key = ("btn_dot", self._dot_color, round(_get_dpi_scale(), 2))
-                dot_img = _AA_IMG_CACHE.get(key)
-                if dot_img is None:
-                    def _draw_dot(d, sw, sh, col=self._dot_color):
-                        pad_s = sw * 0.1
-                        d.ellipse((pad_s, pad_s, sw - pad_s, sh - pad_s), fill=_hex_to_rgba(col))
-                    dot_img = render_aa_image((10, 10), _draw_dot, scale=4)
-                    _AA_IMG_CACHE[key] = dot_img
-                self._dot_img = dot_img
-                if self._dot_img is not None:
-                    self.create_image(cx, cy, image=self._dot_img)
-                else:
-                    self.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=self._dot_color, outline="")
-            else:
-                self.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=self._dot_color, outline="")
-            self.create_text(self._btn_w / 2 + 7, self._btn_h / 2 + pad,
-                             text=self._text, fill=fg, font=self._font)
-        else:
-            self.create_text(self._btn_w / 2 + pad, self._btn_h / 2 + pad,
-                             text=self._text, fill=fg, font=self._font)
-
-    def _on_enter(self, _):
-        if self._state == "normal":
-            self._hovered = True
-            self._draw()
-
-    def _on_leave(self, _):
-        self._hovered = False
-        self._pressed = False
-        self._draw()
-
-    def _on_press(self, _):
-        if self._state == "normal":
-            self._pressed = True
-            self._draw()
-
-    def _on_release(self, e):
-        was_pressed = self._pressed
-        self._pressed = False
-        self._draw()
-        if was_pressed and self._state == "normal" and 0 <= e.x <= self._btn_w and 0 <= e.y <= self._btn_h:
-            if callable(self._cmd):
-                self._cmd()
-
-    def config_btn(self, **kw):
-        if "text" in kw:
-            self._text = kw["text"]
-        if "bg" in kw:
-            self._bg = kw["bg"]
-        if "hover_bg" in kw:
-            self._hover_bg = kw["hover_bg"]
-        if "fg" in kw:
-            self._fg = kw["fg"]
-        if "border" in kw:
-            self._border = kw["border"]
-        if "dot_color" in kw:
-            self._dot_color = kw["dot_color"]
-        if "state" in kw:
-            self._state = kw["state"]
-            self.configure(cursor="hand2" if self._state == "normal" else "arrow")
-        self._draw()
-
-
-class RoundedCheckbutton(tk.Frame):
-    """现代扁平圆角复选框：消除 Windows 原生 3D 阴影，支持 BooleanVar 双向联动"""
-
-    def __init__(self, parent, text, variable, command=None, font=FONT_SM, bg=None):
-        pbg = bg or (parent.cget("bg") if isinstance(parent, (tk.Frame, tk.Canvas)) else THEME["card"])
-        super().__init__(parent, bg=pbg, cursor="hand2")
-        self._var = variable
-        self._cmd = command
-        self._bg = pbg
-        self._hovered = False
-
-        self._box = tk.Canvas(self, width=18, height=18, bg=pbg, highlightthickness=0, bd=0, cursor="hand2")
-        self._box.pack(side="left")
-        self._lbl = tk.Label(self, text=text, font=font, bg=pbg, fg=THEME["text"], cursor="hand2")
-        self._lbl.pack(side="left", padx=(6, 0))
-
-        for w in (self, self._box, self._lbl):
-            w.bind("<Button-1>", self._toggle)
-            w.bind("<Enter>", self._on_enter)
-            w.bind("<Leave>", self._on_leave)
-        self._trace_id = self._var.trace_add("write", lambda *_: self._draw())
-        self.bind("<Destroy>", self._on_destroy)
-        self._draw()
-
-    def _on_destroy(self, e):
-        if e.widget is self and self._trace_id:
-            try:
-                self._var.trace_remove("write", self._trace_id)
-            except Exception:
-                pass
-            self._trace_id = None
-
-    def _on_enter(self, _):
-        self._hovered = True
-        self._draw()
-
-    def _on_leave(self, _):
-        self._hovered = False
-        self._draw()
-
-    def _toggle(self, _=None):
-        self._var.set(not bool(self._var.get()))
-        if callable(self._cmd):
-            self._cmd()
-
-    @staticmethod
-    def _get_aa_box_image(checked, hovered):
-        if not _HAS_PIL:
-            return None
-        dpi_k = round(_get_dpi_scale(), 2)
-        key = ("chk_box_18", bool(checked), bool(hovered),
-               THEME["primary"], THEME["primary_hov"], THEME["input_bg"], THEME["input_border"], THEME["border_foc"], dpi_k)
-        img = _AA_IMG_CACHE.get(key)
-        if img is not None:
-            return img
-
-        def _draw_box(d, sw, sh):
-            # 在 18x18 画布中居中绘制 16x16 圆角复选框（留 1px 边距防止抗锯齿描边裁切）
-            sx = sw / 18.0
-            sy = sh / 18.0
-            rect = (1.0 * sx, 1.0 * sy, 17.0 * sx, 17.0 * sy)
-            rad = 4.2 * sx
-            if checked:
-                fill = THEME["primary_hov"] if hovered else THEME["primary"]
-                d.rounded_rectangle(rect, radius=rad, fill=_hex_to_rgba(fill))
-                pts = [
-                    (4.8 * sx, 9.3 * sy),
-                    (7.8 * sx, 12.2 * sy),
-                    (13.2 * sx, 6.1 * sy),
-                ]
-                d.line(pts, fill=(255, 255, 255, 255), width=max(2, int(round(2.0 * sx))), joint="curve")
-                # 补圆头端点使对勾起止端圆润无棱角
-                cap_r = 1.0 * sx
-                for px, py in (pts[0], pts[-1]):
-                    d.ellipse((px - cap_r, py - cap_r, px + cap_r, py + cap_r), fill=(255, 255, 255, 255))
-            else:
-                outline = THEME["border_foc"] if hovered else THEME["input_border"]
-                d.rounded_rectangle(
-                    rect,
-                    radius=rad,
-                    fill=_hex_to_rgba(THEME["input_bg"]),
-                    outline=_hex_to_rgba(outline),
-                    width=max(1, int(round(1.5 * sx))),
-                )
-
-        img = render_aa_image((18, 18), _draw_box, scale=4)
-        _AA_IMG_CACHE[key] = img
-        return img
-
-    def _draw(self):
-        if not self._box.winfo_exists():
-            return
-        self._box.delete("all")
-        checked = bool(self._var.get())
-        aa_img = self._get_aa_box_image(checked, self._hovered)
-        if aa_img is not None:
-            self._cur_box_img = aa_img
-            self._box.create_image(9, 9, image=self._cur_box_img)
-            return
-        if checked:
-            fill = THEME["primary_hov"] if self._hovered else THEME["primary"]
-            outline = fill
-            _round_rect(self._box, 1.5, 1.5, 16.5, 16.5, 5, fill=fill, outline=outline, width=1)
-            self._box.create_line(5, 9.5, 8, 12.5, 13.5, 6, fill="#FFFFFF",
-                                  width=2, capstyle="round", joinstyle="round")
-        else:
-            fill = THEME["input_bg"]
-            outline = THEME["border_foc"] if self._hovered else THEME["input_border"]
-            _round_rect(self._box, 1.5, 1.5, 16.5, 16.5, 5, fill=fill, outline=outline, width=1.2)
-
-
-class RoundedScrollbar(tk.Canvas):
-    """6px 现代极简滚动条：透明轨道、圆角滑块、无上下箭头"""
-
-    def __init__(self, parent, command=None, bg=None):
-        pbg = bg or (parent.cget("bg") if isinstance(parent, (tk.Frame, tk.Canvas)) else THEME["log_bg"])
-        super().__init__(parent, width=8, bg=pbg, highlightthickness=0, bd=0)
-        self._cmd = command
-        self._first = 0.0
-        self._last = 1.0
-        self._hovered = False
-        self._dragging = False
-        self._drag_y0 = 0
-        self._drag_f0 = 0.0
-        self.bind("<Configure>", lambda _: self._draw())
-        self.bind("<Enter>", lambda _: self._set_hover(True))
-        self.bind("<Leave>", lambda _: self._set_hover(False))
-        self.bind("<ButtonPress-1>", self._on_press)
-        self.bind("<B1-Motion>", self._on_drag)
-        self.bind("<ButtonRelease-1>", self._on_release)
-
-    def _set_hover(self, v):
-        self._hovered = v
-        self._draw()
-
-    def set(self, first, last):
-        self._first = max(0.0, min(1.0, float(first)))
-        self._last = max(self._first, min(1.0, float(last)))
-        self._draw()
-
-    def _draw(self):
-        self.delete("all")
-        if self._last - self._first >= 0.999:
-            return
-        h = max(20, self.winfo_height())
-        w = max(8, self.winfo_width())
-        pad_y = 3
-        track_h = max(10, h - 2 * pad_y)
-        y1 = pad_y + self._first * track_h
-        y2 = max(y1 + 22, pad_y + self._last * track_h)
-        if y2 > h - pad_y:
-            y2 = h - pad_y
-            y1 = max(pad_y, y2 - 22)
-        color = THEME["scroll_hov"] if (self._hovered or self._dragging) else THEME["scroll_thumb"]
-        _round_rect(self, 1, y1, w - 1, y2, 3, fill=color, outline="")
-
-    def _on_press(self, e):
-        h = max(20, self.winfo_height())
-        self._dragging = True
-        self._drag_y0 = e.y
-        self._drag_f0 = self._first
-        self._draw()
-
-    def _on_drag(self, e):
-        if not self._dragging or not callable(self._cmd):
-            return
-        h = max(20, self.winfo_height() - 6)
-        df = (e.y - self._drag_y0) / float(h)
-        span = self._last - self._first
-        nf = max(0.0, min(1.0 - span, self._drag_f0 + df))
-        self._cmd("moveto", nf)
-
-    def _on_release(self, _):
-        self._dragging = False
-        self._draw()
-
-
-class RoundedSelect(tk.Canvas):
-    """现代扁平圆角下拉选择框：消除原生 ttk.Combobox 割裂感，支持绑定选中回调与禁用态"""
-
-    def __init__(self, parent, textvariable, values, width=165, height=34, font=FONT, bg=None):
-        pbg = bg or (parent.cget("bg") if isinstance(parent, (tk.Frame, tk.Canvas)) else THEME["card"])
-        super().__init__(parent, width=width, height=height, bg=pbg, highlightthickness=0, bd=0, cursor="hand2")
-        self._var = textvariable
-        self._values = list(values or [])
-        self._box_w = width
-        self._box_h = height
-        self._font = font
-        self._state = "readonly"
-        self._hovered = False
-        self._focused = False
-        self._on_select = None
-        self._popup = None
-
-        self.bind("<Enter>", lambda _: self._set_hover(True))
-        self.bind("<Leave>", lambda _: self._set_hover(False))
-        self.bind("<Button-1>", self._toggle_popup)
-        self.bind("<Configure>", self._on_resize)
-        self._var.trace_add("write", lambda *_: self._draw())
-        self._draw()
-
-    def bind(self, sequence=None, func=None, add=None):
-        if sequence == "<<ComboboxSelected>>":
-            self._on_select = func
-            return None
-        return super().bind(sequence, func, add)
-
-    def configure(self, cnf=None, **kw):
-        if "state" in kw:
-            self._state = kw.pop("state")
-            super().configure(cursor="arrow" if self._state == "disabled" else "hand2")
-            self._draw()
-        if kw:
-            super().configure(cnf, **kw)
-
-    def _set_hover(self, v):
-        self._hovered = v
-        self._draw()
-
-    def _on_resize(self, e):
-        if e.width > 20 and e.height > 15:
-            self._box_w, self._box_h = e.width, e.height
-            self._draw()
-
-    def _draw(self):
-        self.delete("all")
-        disabled = (self._state == "disabled")
-        fill = THEME["btn_dis"] if disabled else THEME["input_bg"]
-        outline = THEME["border_foc"] if (self._focused or (self._hovered and not disabled)) else THEME["input_border"]
-        fg = THEME["btn_dis_fg"] if disabled else THEME["text"]
-        _round_rect(self, 1, 1, self._box_w - 1, self._box_h - 1, 8, fill=fill, outline=outline, width=1.2)
-        txt = self._var.get()
-        self.create_text(10, self._box_h / 2, text=txt, anchor="w", font=self._font, fill=fg)
-        ax = self._box_w - 14
-        ay = self._box_h / 2
-        self.create_line(ax - 4, ay - 2, ax, ay + 2.5, ax + 4, ay - 2,
-                         fill=THEME["text_dim"] if disabled else THEME["text_sub"],
-                         width=1.6, capstyle="round", joinstyle="round")
-
-    def _close_popup(self):
-        self._focused = False
-        if self._popup and self._popup.winfo_exists():
-            self._popup.destroy()
-        self._popup = None
-        self._draw()
-
-    def _pick(self, val):
-        self._var.set(val)
-        self._close_popup()
-        if callable(self._on_select):
-            self._on_select(None)
-
-    def _toggle_popup(self, _=None):
-        if self._state == "disabled":
-            return
-        if self._popup and self._popup.winfo_exists():
-            self._close_popup()
-            return
-        self._focused = True
-        self._draw()
-        pop = tk.Toplevel(self)
-        pop.withdraw()
-        pop.overrideredirect(True)
-        pop.configure(bg=THEME["bg"])
-        self._popup = pop
-
-        card = RoundedCard(pop, bg=THEME["card"], border=THEME["input_border"], radius=8, padx=4, pady=4)
-        card.pack(fill="both", expand=True)
-        cur = self._var.get()
-        for v in self._values:
-            is_cur = (v == cur)
-            row_bg = THEME["primary_soft"] if is_cur else THEME["card"]
-            row_fg = THEME["primary"] if is_cur else THEME["text"]
-            lbl = tk.Label(card.body, text=v, anchor="w", font=self._font,
-                           bg=row_bg, fg=row_fg, padx=10, pady=5, cursor="hand2")
-            lbl.pack(fill="x")
-            lbl.bind("<Button-1>", lambda _, val=v: self._pick(val))
-            lbl.bind("<Enter>", lambda _, w=lbl, c=is_cur: w.config(bg=THEME["primary_soft"], fg=THEME["primary"]))
-            lbl.bind("<Leave>", lambda _, w=lbl, c=is_cur: w.config(
-                bg=THEME["primary_soft"] if c else THEME["card"],
-                fg=THEME["primary"] if c else THEME["text"],
-            ))
-
-        card.body.update_idletasks()
-        pw = max(self._box_w, card.body.winfo_reqwidth() + 2 * card._padx + 2)
-        ph = card.body.winfo_reqheight() + 2 * card._pady + 4
-        card.configure(width=pw, height=ph)
-        card._redraw(pw, ph)
-        pop.update_idletasks()
-        px = self.winfo_rootx()
-        py = self.winfo_rooty() + self._box_h + 3
-        pop.geometry("%dx%d+%d+%d" % (pw, ph, px, py))
-        pop.deiconify()
-        pop.lift()
-        pop.focus_force()
-        pop.bind("<FocusOut>", lambda _: pop.after(60, self._close_popup))
-
-
-class SegmentedControl(tk.Canvas):
-    """分段切换按钮：用于主界面二选一模式（限伤 / 无敌），一键切换无下拉步数"""
-
-    def __init__(self, parent, textvariable, values, width=148, height=34, font=FONT_B, bg=None, command=None):
-        pbg = bg or (parent.cget("bg") if isinstance(parent, (tk.Frame, tk.Canvas)) else THEME["card"])
-        super().__init__(parent, width=width, height=height, bg=pbg, highlightthickness=0, bd=0, cursor="hand2")
-        self._var = textvariable
-        self._values = list(values or [])
-        self._box_w = width
-        self._box_h = height
-        self._font = font
-        self._cmd = command
-        self._hover_idx = -1
-        self.bind("<Motion>", self._on_motion)
-        self.bind("<Leave>", lambda _: self._set_hover(-1))
-        self.bind("<Button-1>", self._on_click)
-        self.bind("<Configure>", self._on_resize)
-        self._var.trace_add("write", lambda *_: self._draw())
-        self._draw()
-
-    def _on_resize(self, e):
-        if e.width > 20 and e.height > 15:
-            self._box_w, self._box_h = e.width, e.height
-            self._draw()
-
-    def _set_hover(self, idx):
-        if idx != self._hover_idx:
-            self._hover_idx = idx
-            self._draw()
-
-    def _on_motion(self, e):
-        n = max(1, len(self._values))
-        idx = min(n - 1, max(0, int(e.x / (self._box_w / n))))
-        self._set_hover(idx)
-
-    def _on_click(self, e):
-        if not self._values:
-            return
-        n = len(self._values)
-        idx = min(n - 1, max(0, int(e.x / (self._box_w / n))))
-        val = self._values[idx]
-        if self._var.get() != val:
-            self._var.set(val)
-            if callable(self._cmd):
-                self._cmd()
-        self._draw()
-
-    def _draw(self):
-        self.delete("all")
-        _round_rect(self, 1, 1, self._box_w - 1, self._box_h - 1, 8,
-                    fill="#F3F4F6", outline=THEME["border"], width=1)
-        n = len(self._values)
-        if n <= 0:
-            return
-        cur = self._var.get()
-        seg_w = (self._box_w - 6) / n
-        for i, val in enumerate(self._values):
-            x0 = 3 + i * seg_w
-            x1 = x0 + seg_w
-            is_cur = (val == cur)
-            if is_cur:
-                _round_rect(self, x0, 3, x1, self._box_h - 3, 6,
-                            fill=THEME["card"], outline=THEME["border"], width=1)
-                fg = THEME["primary"]
-            else:
-                if i == self._hover_idx:
-                    _round_rect(self, x0, 3, x1, self._box_h - 3, 6, fill="#E5E7EB", outline="")
-                fg = THEME["text_sub"]
-            self.create_text((x0 + x1) / 2, self._box_h / 2, text=val, font=self._font, fill=fg)
-
-
-class RoundedCard(tk.Canvas):
-    """自绘圆角卡片容器：通过 Canvas 绘制弥散投影、平滑圆角底色与边框，内部 .body 为标准 Frame"""
-
-    def __init__(self, parent, bg=THEME["card"], border=THEME["border"], radius=10, padx=16, pady=12):
-        parent_bg = parent.cget("bg") if isinstance(parent, (tk.Frame, tk.Canvas)) else THEME["bg"]
-        super().__init__(parent, bg=parent_bg, highlightthickness=0, bd=0)
-        self._bg = bg
-        self._border = border
-        self._r = radius
-        self._padx = padx
-        self._pady = pady
-        self._last_size = (0, 0)
-        self._last_req = (0, 0)
-
-        self.body = tk.Frame(self, bg=bg)
-        self._win_id = self.create_window(padx, pady, window=self.body, anchor="nw")
-
-        self.body.bind("<Configure>", self._on_body_configure)
-        self.bind("<Configure>", self._on_canvas_configure)
-
-    def _on_body_configure(self, _):
-        req_w = max(20, self.body.winfo_reqwidth() + 2 * self._padx)
-        req_h = max(20, self.body.winfo_reqheight() + 2 * self._pady + 2)
-        if (req_w, req_h) != self._last_req:
-            self._last_req = (req_w, req_h)
-            self.configure(width=req_w, height=req_h)
-
-    def _on_canvas_configure(self, e):
-        w, h = e.width, e.height
-        if w < 12 or h < 12:
-            return
-        if (w, h) != self._last_size:
-            self._last_size = (w, h)
-            self._redraw(w, h)
-            # 若卡片非纵向拉伸容器，按实际内容高度同步，防止底部按钮被裁切
-            try:
-                is_exp = bool(self.pack_info().get("expand"))
-            except Exception:
-                is_exp = False
-            if not is_exp:
-                self.body.update_idletasks()
-                req_h = max(20, self.body.winfo_reqheight() + 2 * self._pady + 2)
-                if abs(req_h - h) > 2:
-                    self._last_req = (self._last_req[0], req_h)
-                    self.configure(height=req_h)
-
-    def _redraw(self, w, h):
-        self.delete("card_bg")
-        _round_rect(self, 2, 3, w - 1, h - 1, self._r,
-                    fill=THEME["shadow"], outline="", tags="card_bg")
-        _round_rect(self, 1, 1, w - 2, h - 3, self._r,
-                    fill=self._bg, outline=self._border, width=1, tags="card_bg")
-        self.tag_lower("card_bg")
-        self.itemconfigure(
-            self._win_id,
-            width=max(1, w - 2 * self._padx),
-            height=max(1, h - 2 * self._pady - 2),
-        )
-
-
-class RoundedPill(tk.Canvas):
-    """圆角胶囊徽章容器：用于战绩栏与对局明细奖励标签，自适应文字宽度"""
-
-    def __init__(self, parent, bg="#F8FAFC", border="#E2E8F0", radius=6, padx=10, pady=4):
-        pbg = parent.cget("bg") if isinstance(parent, (tk.Frame, tk.Canvas)) else THEME["card"]
-        super().__init__(parent, width=20, height=20, bg=pbg, highlightthickness=0, bd=0)
-        self._bg = bg
-        self._border = border
-        self._r = radius
-        self._padx = padx
-        self._pady = pady
-        self._last_size = (0, 0)
-
-        self.body = tk.Frame(self, bg=bg)
-        self._win_id = self.create_window(padx, pady, window=self.body, anchor="nw")
-        self.body.bind("<Configure>", lambda _: self.sync_size())
-        self.bind("<Configure>", self._on_canvas_configure)
-
-    def sync_size(self):
-        self.body.update_idletasks()
-        req_w = max(20, self.body.winfo_reqwidth() + 2 * self._padx + 4)
-        req_h = max(20, self.body.winfo_reqheight() + 2 * self._pady + 2)
-        if (req_w, req_h) != self._last_size:
-            self._last_size = (req_w, req_h)
-            self.configure(width=req_w, height=req_h)
-            self._redraw(req_w, req_h)
-
-    def _on_canvas_configure(self, e):
-        w, h = e.width, e.height
-        if w >= 8 and h >= 8:
-            self._redraw(w, h)
-
-    def _redraw(self, w, h):
-        self.delete("pill_bg")
-        _round_rect(self, 0, 0, w - 1, h - 1, self._r,
-                    fill=self._bg, outline=self._border, width=1, tags="pill_bg")
-        self.tag_lower("pill_bg")
-        self.itemconfigure(
-            self._win_id,
-            width=max(1, w - 2 * self._padx),
-            height=max(1, h - 2 * self._pady - 2),
-        )
-
-
-class DarkEntry(tk.Canvas):
-    """圆角 6px 现代扁平输入框：带 #CBD5E1 边框、Focus 蓝光高亮、Placeholder 与数字约束"""
-
-    def __init__(self, parent, textvariable=None, width=14, font=FONT,
-                 placeholder="", digits_only=False, positive_int=False, px_width=None):
-        pbg = parent.cget("bg") if isinstance(parent, (tk.Frame, tk.Canvas)) else THEME["card"]
-        px_w = int(px_width) if px_width is not None else max(56, width * 9 + 18)
-        super().__init__(parent, width=px_w, height=34, bg=pbg, highlightthickness=0, bd=0)
-        self._box_w = px_w
-        self._box_h = 34
-        self._var = textvariable if textvariable is not None else tk.StringVar()
-        self._placeholder = placeholder
-        self._positive_int = bool(positive_int)
-        self._digits_only = bool(digits_only or positive_int)
-        self._showing_ph = False
-        self._focused = False
-        self._suppress_trace = False
-        self._disabled = False
-
-        self.entry = tk.Entry(
-            self, textvariable=self._var, width=width, font=font,
-            bg=THEME["input_bg"], fg=THEME["text"], insertbackground=THEME["primary"],
-            relief="flat", bd=0, highlightthickness=0,
-            selectbackground=THEME["primary_soft"], selectforeground=THEME["text"],
-            disabledbackground=THEME["btn_dis"], disabledforeground=THEME["text_dim"],
-        )
-        self._win_id = self.create_window(10, 17, window=self.entry, anchor="w")
-        self.bind("<Configure>", self._on_resize)
-        self.entry.bind("<FocusIn>", self._on_focus_in)
-        self.entry.bind("<FocusOut>", self._on_focus_out)
-        if self._digits_only:
-            self._var.trace_add("write", self._filter_digits)
-        self._show_placeholder_if_empty()
-        self._draw_border()
-
-    def _on_resize(self, e):
-        if e.width > 20 and e.height > 15:
-            self._box_w, self._box_h = e.width, e.height
-            self.coords(self._win_id, 10, self._box_h / 2)
-            self.itemconfigure(self._win_id, width=max(10, self._box_w - 20))
-            self._draw_border()
-
-    def _draw_border(self):
-        self.delete("entry_bg")
-        fill = THEME["btn_dis"] if self._disabled else THEME["input_bg"]
-        outline = THEME["border_foc"] if self._focused else THEME["input_border"]
-        _round_rect(self, 1, 1, self._box_w - 1, self._box_h - 1, 8,
-                    fill=fill, outline=outline, width=1.4 if self._focused else 1.2, tags="entry_bg")
-        self.tag_lower("entry_bg")
-
-    def _clean_text(self, raw):
-        s = str(raw or "").strip()
-        if self._digits_only:
-            s = re.sub(r"\D+", "", s)
-        if self._positive_int and s:
-            s = s.lstrip("0")
-        return s
-
-    def _filter_digits(self, *_):
-        if self._suppress_trace or self._showing_ph:
-            return
-        raw = self._var.get()
-        cleaned = self._clean_text(raw)
-        if cleaned != raw:
-            self._suppress_trace = True
-            self._var.set(cleaned)
-            self._suppress_trace = False
-
-    def _show_placeholder_if_empty(self):
-        if self._placeholder and not self._focused and not self._var.get().strip():
-            self._showing_ph = True
-            self._suppress_trace = True
-            self._var.set(self._placeholder)
-            self._suppress_trace = False
-            self.entry.configure(fg=THEME["text_dim"])
-
-    def _on_focus_in(self, _):
-        self._focused = True
-        self._draw_border()
-        if self._showing_ph:
-            self._showing_ph = False
-            self._suppress_trace = True
-            self._var.set("")
-            self._suppress_trace = False
-            self.entry.configure(fg=THEME["text"])
-
-    def _on_focus_out(self, _):
-        self._focused = False
-        self._draw_border()
-        if not self._showing_ph:
-            val = self._clean_text(self._var.get())
-            if val != self._var.get():
-                self._suppress_trace = True
-                self._var.set(val)
-                self._suppress_trace = False
-        self._show_placeholder_if_empty()
-
-    def get_value(self):
-        """获取真实输入内容（占位符态返回空串，自动去除前后空格）"""
-        if self._showing_ph:
-            return ""
-        return self._clean_text(self._var.get())
-
-    def set_value(self, val):
-        """程序化设置值，空串自动切换回占位符"""
-        s = self._clean_text(val)
-        self._showing_ph = False
-        self._suppress_trace = True
-        self._var.set(s)
-        self._suppress_trace = False
-        self.entry.configure(fg=THEME["text"])
-        self._show_placeholder_if_empty()
-
-    def set_enabled(self, enabled):
-        """锁定或解锁输入框"""
-        self._disabled = not enabled
-        if enabled:
-            self.entry.configure(state="normal",
-                                 fg=THEME["text_dim"] if self._showing_ph else THEME["text"])
-        else:
-            self.entry.configure(state="disabled",
-                                 disabledforeground=THEME["text_dim"] if self._showing_ph else THEME["text_sub"])
-        self._draw_border()
-
-
-class HelpTooltipIcon(tk.Canvas):
-    """自绘 ? 问号图标，鼠标悬停时弹出简洁清晰的暗色 Tooltip 浮层"""
-
-    def __init__(self, parent, tooltip_text, size=20):
-        parent_bg = parent.cget("bg") if isinstance(parent, (tk.Frame, tk.Canvas)) else THEME["card"]
-        super().__init__(parent, width=size, height=size, bg=parent_bg,
-                         highlightthickness=0, bd=0, cursor="question_arrow")
-        self._tip_text = tooltip_text
-        self._size = size
-        self._tip_win = None
-        self._hovered = False
-        self.bind("<Enter>", self._on_enter)
-        self.bind("<Leave>", self._on_leave)
-        self._draw()
-
-    def _get_aa_icon(self, hovered):
-        if not _HAS_PIL:
-            return None
-        s = int(self._size)
-        dpi_k = round(_get_dpi_scale(), 2)
-        key = ("help_q", s, bool(hovered), THEME["primary"], THEME["btn_sec"], THEME["border"], THEME["text_sub"], dpi_k)
-        img = _AA_IMG_CACHE.get(key)
-        if img is not None:
-            return img
-
-        def _draw_q(d, sw, sh):
-            sc = sw / float(s)
-            pad = 1.2 * sc
-            if hovered:
-                fill_col = _hex_to_rgba(THEME["primary"])
-                out_col = _hex_to_rgba(THEME["primary"])
-                fg_col = (255, 255, 255, 255)
-            else:
-                fill_col = _hex_to_rgba(THEME["btn_sec"])
-                out_col = _hex_to_rgba(THEME["border"])
-                fg_col = _hex_to_rgba(THEME["text_sub"])
-            d.ellipse((pad, pad, sw - pad, sh - pad), fill=fill_col, outline=out_col, width=max(1, int(round(1.2 * sc))))
-            font = _load_pil_font(s * 0.62 * sc, bold=True)
-            try:
-                d.text((sw / 2.0, sh / 2.0), "?", fill=fg_col, font=font, anchor="mm")
-            except Exception:
-                d.text((sw * 0.34, sh * 0.16), "?", fill=fg_col, font=font)
-
-        img = render_aa_image((s, s), _draw_q, scale=4)
-        _AA_IMG_CACHE[key] = img
-        return img
-
-    def _draw(self):
-        self.delete("all")
-        s = self._size
-        aa_img = self._get_aa_icon(self._hovered)
-        if aa_img is not None:
-            self._cur_icon_img = aa_img
-            self.create_image(s / 2.0, s / 2.0, image=self._cur_icon_img)
-            return
-        fill = THEME["primary"] if self._hovered else THEME["btn_sec"]
-        outline = THEME["primary"] if self._hovered else THEME["border"]
-        fg = "#FFFFFF" if self._hovered else THEME["text_sub"]
-        self.create_oval(2, 2, s - 2, s - 2, fill=fill, outline=outline, width=1)
-        self.create_text(s / 2, s / 2, text="?", fill=fg, font=("Microsoft YaHei UI", 9, "bold"))
-
-    def _on_enter(self, _):
-        self._hovered = True
-        self._draw()
-        if self._tip_win:
-            return
-        win = tk.Toplevel(self)
-        win.wm_overrideredirect(True)
-        win.attributes("-topmost", True)
-        x = self.winfo_rootx() + self._size + 8
-        y = self.winfo_rooty() - 4
-        win.wm_geometry("+%d+%d" % (x, y))
-        box = tk.Frame(win, bg=THEME["input_bg"], highlightbackground=THEME["accent"],
-                       highlightthickness=1, padx=10, pady=8)
-        box.pack()
-        tk.Label(box, text=self._tip_text, justify="left", anchor="w",
-                 font=FONT_SM, bg=THEME["input_bg"], fg=THEME["text"], wraplength=320).pack()
-        self._tip_win = win
-
-    def _on_leave(self, _):
-        self._hovered = False
-        self._draw()
-        if self._tip_win:
-            try:
-                self._tip_win.destroy()
-            except Exception:
-                pass
-            self._tip_win = None
+from ui_widgets import (
+    LIGHT_THEME, THEME,
+    FONT_TITLE, FONT_CARD, FONT, FONT_B, FONT_SM, FONT_NUM, FONT_MONO,
+    _HAS_PIL, Image, ImageDraw, ImageTk, ImageFont,
+    _enable_dpi_awareness, _get_dpi_scale, render_aa_image, _round_rect, _hex_to_rgba,
+    RoundedButton, RoundedCheckbutton, RoundedScrollbar, RoundedSelect,
+    SegmentedControl, RoundedCard, RoundedPill, DarkEntry, HelpTooltipIcon,
+)
 
 
 class App:
+    GLOBAL_STRATEGY_LABELS = {
+        "default": "默认（全默认）",
+        "weekly_perm_optimal": "成就双修(全托管)",
+        "custom": "自定义",
+    }
+    GLOBAL_STRATEGY_KEYS = {v: k for k, v in GLOBAL_STRATEGY_LABELS.items()}
+
     STRATEGY_LABELS = {
         "default": "默认策略",
         "weekly_achievement": "周成就优先",
+        "weekly_perm_optimal": "周成就+永久接力",
     }
     STRATEGY_KEYS = {v: k for k, v in STRATEGY_LABELS.items()}
 
@@ -1031,15 +78,25 @@ class App:
 
     def __init__(self, root):
         self.root = root
+        self.global_strategy = botmod.get_saved_global_strategy()
         self.skill_strategy = botmod.get_saved_skill_strategy()
         self.hero_strategy = botmod.get_saved_hero_strategy()
+        if self.global_strategy == "default":
+            self.skill_strategy = "default"
+            self.hero_strategy = "default"
+        elif self.global_strategy == "weekly_perm_optimal":
+            self.skill_strategy = "weekly_perm_optimal"
+            self.hero_strategy = "achievement_priority"
         self.combat_mode = botmod.get_saved_combat_mode()
         self.auto_claim_daily = botmod.get_saved_auto_claim_daily()
-        self.auto_claim_ach = botmod.get_saved_auto_claim_ach()
+        self.auto_claim_week_ach = botmod.get_saved_auto_claim_week_ach()
+        self.auto_claim_perm_ach = botmod.get_saved_auto_claim_perm_ach()
         self.auto_claim_var = tk.BooleanVar(value=self.auto_claim_daily)
-        self.auto_claim_ach_var = tk.BooleanVar(value=self.auto_claim_ach)
+        self.auto_claim_week_ach_var = tk.BooleanVar(value=self.auto_claim_week_ach)
+        self.auto_claim_perm_ach_var = tk.BooleanVar(value=self.auto_claim_perm_ach)
         self.auto_claim_hint_var = tk.StringVar(value="")
         self.mode_var = tk.StringVar(value=self.MODE_LABELS[self.combat_mode])
+        self.global_strategy_var = tk.StringVar(value=self.GLOBAL_STRATEGY_LABELS[self.global_strategy])
         self.strategy_var = tk.StringVar(value=self.STRATEGY_LABELS[self.skill_strategy])
         self.hero_strategy_var = tk.StringVar(value=self.HERO_STRATEGY_LABELS[self.hero_strategy])
         self.auto_scroll_var = tk.BooleanVar(value=True)
@@ -1098,7 +155,7 @@ class App:
         botmod.add_summary_sink(SUMMARY_Q.put)
         botmod.add_stats_sink(lambda: STATS_Q.put(True))
         botmod.add_status_sink(STATUS_Q.put)
-        root.after(150, self._pump)
+        root.after(200, self._pump)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self._log("[系统] 界面就绪。当前模式：%s | 选卡策略：%s"
@@ -1366,6 +423,61 @@ class App:
                     pass
         self._avatar_img = None
         self._refresh_login_badge(log_msg=False)
+
+    def _toggle_extra_rewards_popover(self, anchor_w, extra_items):
+        """在「+其他 N 项」正下方弹出/关闭轻量无边框资源悬浮卡片"""
+        old = getattr(self, "_extra_pop", None)
+        if old and old.winfo_exists():
+            try:
+                old.destroy()
+            except Exception:
+                pass
+            self._extra_pop = None
+            return
+        if not extra_items:
+            return
+        pop = tk.Toplevel(self.root)
+        pop.overrideredirect(True)
+        pop.configure(bg=THEME["border"])
+        pop.transient(self.root)
+        self._extra_pop = pop
+
+        box = tk.Frame(pop, bg=THEME["card"], padx=12, pady=10)
+        box.pack(fill="both", expand=True, padx=1, pady=1)
+        tk.Label(box, text="其他收益明细", font=("Microsoft YaHei UI", 8, "bold"),
+                 bg=THEME["card"], fg=THEME["text_dim"]).pack(anchor="w", pady=(0, 6))
+        for rk, rv, delta in extra_items:
+            row = tk.Frame(box, bg=THEME["card"])
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text=str(rk), font=FONT_SM,
+                     bg=THEME["card"], fg=THEME["text_sub"]).pack(side="left", padx=(0, 16))
+            if delta > 0:
+                tk.Label(row, text="+%s" % self._fmt_num(delta), font=("Consolas", 8, "bold"),
+                         bg=THEME["success_soft"], fg=THEME["success"], padx=4, pady=0).pack(side="right", padx=(6, 0))
+            tk.Label(row, text=self._fmt_num(rv), font=("Consolas", 10, "bold"),
+                     bg=THEME["card"], fg=THEME["text"]).pack(side="right")
+
+        pop.update_idletasks()
+        pw = max(180, pop.winfo_reqwidth())
+        ph = pop.winfo_reqheight()
+        ax = anchor_w.winfo_rootx() + anchor_w.winfo_width() - pw
+        ay = anchor_w.winfo_rooty() + anchor_w.winfo_height() + 4
+        sw = self.root.winfo_screenwidth()
+        ax = max(8, min(ax, sw - pw - 8))
+        pop.geometry("%dx%d+%d+%d" % (pw, ph, ax, ay))
+
+        def _close(_=None):
+            try:
+                if pop.winfo_exists():
+                    pop.destroy()
+            except Exception:
+                pass
+            if getattr(self, "_extra_pop", None) is pop:
+                self._extra_pop = None
+
+        pop.bind("<FocusOut>", lambda _: pop.after(60, _close))
+        pop.bind("<Escape>", _close)
+        pop.focus_force()
         self._log("[系统] %s" % ("已退出登录并清除登录态" if removed else "已刷新登录状态"), "dim")
 
     def _open_more_menu(self):
@@ -1640,6 +752,7 @@ class App:
         stats_card_wrap = RoundedCard(wrap, bg=THEME["card"], border=THEME["border"],
                                       radius=8, padx=20, pady=15)
         stats_card_wrap.pack(fill="x", pady=(0, 16))
+        self._stats_card_wrap = stats_card_wrap
         stats_card = stats_card_wrap.body
 
         stats_top = tk.Frame(stats_card, bg=THEME["card"])
@@ -1812,6 +925,9 @@ class App:
 
     def _log_debug(self, msg, tag=None):
         self.debug_logs.append((msg, tag))
+        if hasattr(self, "detail_cnt_var") and self.detail_cnt_var is not None:
+            if hasattr(self, "_update_detail_count") and callable(self._update_detail_count):
+                self._update_detail_count()
         if self.detail_text and self.detail_text.winfo_exists():
             if hasattr(self, "_detail_matches") and not self._detail_matches(msg, tag):
                 return
@@ -1853,6 +969,10 @@ class App:
         top.pack(fill="x")
         tk.Label(top, text="详细调试日志", font=FONT_CARD,
                  bg=THEME["bg"], fg=THEME["text"]).pack(side="left")
+        detail_cnt_var = tk.StringVar(value="")
+        self.detail_cnt_var = detail_cnt_var
+        tk.Label(top, textvariable=detail_cnt_var, font=FONT_SM,
+                 bg=THEME["bg"], fg=THEME["text_dim"]).pack(side="left", padx=(10, 0), pady=(2, 0))
 
         filter_box = tk.Frame(top, bg=THEME["bg"])
         filter_box.pack(side="right")
@@ -1864,8 +984,26 @@ class App:
         lvl_cb.pack(side="left", padx=(0, 8))
 
         kw_var = tk.StringVar(value="")
-        kw_entry = DarkEntry(filter_box, textvariable=kw_var, width=18, font=FONT_SM, placeholder="搜索关键词…")
+        kw_entry = DarkEntry(filter_box, textvariable=kw_var, width=20, font=FONT_SM, placeholder="搜索关键词…")
         kw_entry.pack(side="left")
+        kw_clear_lbl = tk.Label(
+            kw_entry, text="×", font=("Microsoft YaHei UI", 10, "bold"),
+            bg=THEME["card"], fg=THEME["text_dim"], cursor="hand2", padx=3, pady=0,
+        )
+        kw_clear_lbl.bind("<Enter>", lambda _: kw_clear_lbl.config(fg=THEME["text"]))
+        kw_clear_lbl.bind("<Leave>", lambda _: kw_clear_lbl.config(fg=THEME["text_dim"]))
+
+        def _clear_kw(_=None):
+            kw_entry.set_value("")
+            kw_entry.entry.focus_set()
+
+        kw_clear_lbl.bind("<Button-1>", _clear_kw)
+
+        def _sync_kw_clear():
+            if kw_entry.get_value():
+                kw_clear_lbl.place(relx=1.0, rely=0.5, x=-6, anchor="e")
+            else:
+                kw_clear_lbl.place_forget()
 
         def _matches(msg, tag):
             lvl = lvl_var.get()
@@ -1901,6 +1039,8 @@ class App:
         def on_close():
             self.detail_text = None
             self.detail_err_var = None
+            self.detail_cnt_var = None
+            self._update_detail_count = None
             self.detail_log_win = None
             self._detail_matches = None
             self._hide_backdrop()
@@ -1944,18 +1084,38 @@ class App:
         ):
             txt.tag_config(tag, foreground=THEME[key])
 
+        def _update_cnt():
+            total = len(self.debug_logs)
+            lvl = lvl_var.get()
+            kw = kw_entry.get_value().strip()
+            if lvl == "全部" and not kw:
+                detail_cnt_var.set("共 %d 条" % total)
+            else:
+                matched = sum(1 for l_msg, l_tag in list(self.debug_logs) if _matches(l_msg, l_tag))
+                detail_cnt_var.set("筛选 %d / %d 条" % (matched, total))
+
+        self._update_detail_count = _update_cnt
+
         def _refill_detail(*_):
+            _sync_kw_clear()
             if not txt.winfo_exists():
                 return
             txt.configure(state="normal")
+            matched = 0
             try:
                 txt.delete("1.0", "end")
                 for line, tag in list(self.debug_logs):
                     if _matches(line, tag):
                         txt.insert("end", line + "\n", tag)
+                        matched += 1
                 txt.see("end")
             finally:
                 txt.configure(state="disabled")
+            total = len(self.debug_logs)
+            if lvl_var.get() == "全部" and not kw_entry.get_value().strip():
+                detail_cnt_var.set("共 %d 条" % total)
+            else:
+                detail_cnt_var.set("筛选 %d / %d 条" % (matched, total))
 
         _refill_detail()
         lvl_cb.bind("<<ComboboxSelected>>", _refill_detail)
@@ -2174,10 +1334,24 @@ class App:
             pass
         try:
             while True:
-                st_txt = STATUS_Q.get_nowait()
-                self.rest_status_override = str(st_txt or "")
+                st_txt = str(STATUS_Q.get_nowait() or "")
+                if st_txt.startswith("__HUD__|"):
+                    parts = st_txt.split("|")
+                    if len(parts) >= 6:
+                        inv_on = (parts[5].lower() == "true")
+                        self._refresh_mode_badge(god_on=inv_on)
+                        self.last_hud = ("剩余 %s  |  击杀 %s  |  骑士币 %s  |  血量 %s"
+                                         % (parts[1], parts[2], parts[3], parts[4]))
+                        self.rest_status_override = ""
+                        if self.running:
+                            self._set_run_state("running", "运行中")
+                            self.status_dot.config(fg=THEME["success"])
+                            self.status.set("运行中 · %s" % self.last_hud)
+                    continue
+                self.rest_status_override = st_txt
                 if self.rest_status_override:
-                    self._set_run_state("resting", "休息中")
+                    badge_txt = "等待中" if "局间等待" in self.rest_status_override else "休息中"
+                    self._set_run_state("resting", badge_txt)
                     self.status_dot.config(fg=THEME["warn"])
                     self.status.set(self.rest_status_override)
                 elif self.running:
@@ -2202,18 +1376,14 @@ class App:
             if dirty:
                 self._refresh_stats_ui()
 
-        # 呼吸动画 & 已运行时长实时更新
+        # 已运行时长实时更新（呼吸动画由 _tick_run_breathe 独立驱动）
         if self.running and self._run_start_ts is not None:
             sec = max(0, int(time.time() - self._run_start_ts))
             hh, rem = divmod(sec, 3600)
             mm, ss = divmod(rem, 60)
             if hasattr(self, "elapsed_var"):
                 self.elapsed_var.set("%02d:%02d:%02d" % (hh, mm, ss))
-            if self._run_state_kind == "running" and hasattr(self, "run_badge_dot") and self.run_badge_dot.winfo_exists():
-                self._breath_phase = (self._breath_phase + 1) % 8
-                dot_c = THEME["success"] if self._breath_phase < 4 else "#6EE7B7"
-                self.run_badge_dot.config(fg=dot_c)
-        self.root.after(150, self._pump)
+        self.root.after(200, self._pump)
 
     # ---------- 今日统计与对局明细 ----------
     @staticmethod
@@ -2284,14 +1454,74 @@ class App:
                     ex_lbl.pack()
                     ex_pill.sync_size()
                     ex_pill.pack(side="left", padx=(8, 0))
+                    _items_snap = list(extra_items)
                     for _ew in (ex_pill, ex_pill.body, ex_lbl):
-                        _ew.bind("<Button-1>", lambda _: self.open_battle_history())
+                        _ew.bind("<Button-1>", lambda _e, w=ex_pill, its=_items_snap: self._toggle_extra_rewards_popover(w, its))
+
+        if hasattr(self, "_stats_card_wrap") and self._stats_card_wrap.winfo_exists():
+            self._stats_card_wrap.body.update_idletasks()
+            self._stats_card_wrap._on_body_configure(None)
 
         if self.hist_win and self.hist_win.winfo_exists():
             cur_d = getattr(self, "hist_date_var", None)
             if cur_d is None or cur_d.get() == botmod._today_str():
                 self._refresh_hist_modal_content(st)
         self._refresh_login_badge(log_msg=False)
+
+    def _toggle_extra_rewards_popover(self, anchor_w, extra_items):
+        """在「+其他 N 项」正下方弹出/关闭轻量无边框资源悬浮卡片"""
+        old = getattr(self, "_extra_pop", None)
+        if old and old.winfo_exists():
+            try:
+                old.destroy()
+            except Exception:
+                pass
+            self._extra_pop = None
+            return
+        if not extra_items:
+            return
+        pop = tk.Toplevel(self.root)
+        pop.overrideredirect(True)
+        pop.configure(bg=THEME["border"])
+        pop.transient(self.root)
+        self._extra_pop = pop
+
+        box = tk.Frame(pop, bg=THEME["card"], padx=12, pady=10)
+        box.pack(fill="both", expand=True, padx=1, pady=1)
+        tk.Label(box, text="其他收益明细", font=("Microsoft YaHei UI", 8, "bold"),
+                 bg=THEME["card"], fg=THEME["text_dim"]).pack(anchor="w", pady=(0, 6))
+        for rk, rv, delta in extra_items:
+            row = tk.Frame(box, bg=THEME["card"])
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text=str(rk), font=FONT_SM,
+                     bg=THEME["card"], fg=THEME["text_sub"]).pack(side="left", padx=(0, 16))
+            if delta > 0:
+                tk.Label(row, text="+%s" % self._fmt_num(delta), font=("Consolas", 8, "bold"),
+                         bg=THEME["success_soft"], fg=THEME["success"], padx=4, pady=0).pack(side="right", padx=(6, 0))
+            tk.Label(row, text=self._fmt_num(rv), font=("Consolas", 10, "bold"),
+                     bg=THEME["card"], fg=THEME["text"]).pack(side="right")
+
+        pop.update_idletasks()
+        pw = max(180, pop.winfo_reqwidth())
+        ph = pop.winfo_reqheight()
+        ax = anchor_w.winfo_rootx() + anchor_w.winfo_width() - pw
+        ay = anchor_w.winfo_rooty() + anchor_w.winfo_height() + 4
+        sw = self.root.winfo_screenwidth()
+        ax = max(8, min(ax, sw - pw - 8))
+        pop.geometry("%dx%d+%d+%d" % (pw, ph, ax, ay))
+
+        def _close(_=None):
+            try:
+                if pop.winfo_exists():
+                    pop.destroy()
+            except Exception:
+                pass
+            if getattr(self, "_extra_pop", None) is pop:
+                self._extra_pop = None
+
+        pop.bind("<FocusOut>", lambda _: pop.after(60, _close))
+        pop.bind("<Escape>", _close)
+        pop.focus_force()
 
     _HIST_COL_SPEC = ((0, 50, "center"), (1, 84, "center"), (2, 86, "center"), (3, 156, "w"))
 
@@ -2554,11 +1784,18 @@ class App:
     # ---------- 控制与进阶设置 ----------
     def _refresh_adv_summary(self):
         mode_txt = self.MODE_LABELS.get(self.combat_mode, "限伤")
-        strat_txt = self.STRATEGY_LABELS.get(self.skill_strategy, "默认策略")
+        if self.global_strategy == "weekly_perm_optimal":
+            strat_txt = "成就双修(全托管)"
+            parts = [mode_txt, strat_txt]
+        elif self.global_strategy == "default":
+            strat_txt = "默认（全默认）"
+            parts = [mode_txt, strat_txt]
+        else:
+            strat_txt = self.STRATEGY_LABELS.get(self.skill_strategy, "默认策略")
+            parts = [mode_txt, strat_txt]
+            if self.hero_strategy == "achievement_priority":
+                parts.append("英雄成就优先")
         rid_txt = (self.rid.get() or "").strip() or str(botmod.DEFAULT_RID)
-        parts = [mode_txt, strat_txt]
-        if self.hero_strategy == "achievement_priority":
-            parts.append("英雄成就优先")
         parts.append("房间 %s" % rid_txt)
         self.adv_summary.set(" · ".join(parts))
         if hasattr(self, "_summary_pills") and len(self._summary_pills) == 3:
@@ -2568,16 +1805,14 @@ class App:
                     pc._pill_text = txt
                     pc._redraw_pill()
         if hasattr(self, "auto_claim_hint_var"):
-            d_on = bool(self.auto_claim_daily)
-            a_on = bool(self.auto_claim_ach)
-            if d_on and a_on:
-                claim_txt = "任务 + 成就"
-            elif d_on:
-                claim_txt = "仅任务"
-            elif a_on:
-                claim_txt = "仅成就"
-            else:
-                claim_txt = "已关闭"
+            items = []
+            if self.auto_claim_daily:
+                items.append("任务")
+            if self.auto_claim_week_ach:
+                items.append("周成就")
+            if self.auto_claim_perm_ach:
+                items.append("永久成就")
+            claim_txt = " + ".join(items) if items else "已关闭"
             self.auto_claim_hint_var.set("房间 %s · 自动领奖：%s（点击前往进阶设置）" % (rid_txt, claim_txt))
 
     def open_advanced_settings(self):
@@ -2604,8 +1839,8 @@ class App:
                 pass
 
         card_wrap = RoundedCard(win, bg=THEME["card"], border=THEME["border"],
-                                radius=8, padx=18, pady=12)
-        card_wrap.pack(fill="both", expand=True, padx=12, pady=10)
+                                radius=8, padx=18, pady=10)
+        card_wrap.pack(fill="both", expand=True, padx=12, pady=8)
         card = card_wrap.body
 
         # 分组 1：基础与策略（紧凑 2×2 双列网格：直播间号 | 战斗模式 / 技能策略 | 英雄策略）
@@ -2647,23 +1882,45 @@ class App:
             values=list(self.MODE_LABELS.values()), font=FONT_B, bg=THEME["card"],
         ).grid(row=1, column=3, sticky="w", padx=(10, 0), pady=4)
 
+        global_lbl_row = tk.Frame(card, bg=THEME["card"])
+        global_lbl_row.grid(row=2, column=0, sticky="w", pady=4)
+        tk.Label(global_lbl_row, text="全局策略", font=FONT, bg=THEME["card"], fg=THEME["text_sub"]).pack(side="left")
+        HelpTooltipIcon(
+            global_lbl_row,
+            "• 默认（全默认）：自动将技能策略与英雄策略均设为默认。\n"
+            "• 成就双修(全托管)：自动将技能策略设为「周成就+永久接力」、英雄策略设为「成就优先」。\n"
+            "• 自定义：可自由单独调整下方技能策略与英雄策略；手动修改任意子策略时将自动切换为自定义。",
+            size=16,
+        ).pack(side="left", padx=(4, 0))
+
+        adv_global_var = tk.StringVar(value=self.GLOBAL_STRATEGY_LABELS.get(self.global_strategy, "默认（全默认）"))
+        adv_global_cb = RoundedSelect(card, textvariable=adv_global_var, width=142, height=34,
+                                      values=list(self.GLOBAL_STRATEGY_LABELS.values()), font=FONT_B, bg=THEME["card"])
+        adv_global_cb.grid(row=2, column=1, sticky="w", padx=(10, 18), pady=3)
+        hint_pill = RoundedPill(card, bg="#F0F7FF", border="#BFDBFE", radius=6, padx=10, pady=6)
+        tk.Label(hint_pill.body, text="选预设自动覆盖，改子项自动转自定义", font=FONT_SM,
+                 bg="#F0F7FF", fg="#1677FF").pack()
+        hint_pill.sync_size()
+        hint_pill.grid(row=2, column=2, columnspan=2, sticky="w", pady=3)
+
         strat_lbl_row = tk.Frame(card, bg=THEME["card"])
-        strat_lbl_row.grid(row=2, column=0, sticky="w", pady=4)
+        strat_lbl_row.grid(row=3, column=0, sticky="w", pady=4)
         tk.Label(strat_lbl_row, text="技能策略", font=FONT, bg=THEME["card"], fg=THEME["text_sub"]).pack(side="left")
         HelpTooltipIcon(
             strat_lbl_row,
             "• 默认策略：按常规强度评分自动选择技能。\n"
-            "• 成就优先：优先补齐周成就尚未完成的技能。",
+            "• 周成就优先：优先补齐周成就未满 30 次的技能，避让待出战已解锁英雄自带技能。\n"
+            "• 周成就+永久接力：周成就 30 优先 + 永久成就 30→50→100→200 接力，自动避开已 200 满级项。",
             size=16,
         ).pack(side="left", padx=(4, 0))
 
         adv_strat_var = tk.StringVar(value=self.STRATEGY_LABELS.get(self.skill_strategy, "默认策略"))
-        RoundedSelect(card, textvariable=adv_strat_var, width=142, height=34,
-                      values=list(self.STRATEGY_LABELS.values()), font=FONT, bg=THEME["card"]).grid(
-            row=2, column=1, sticky="w", padx=(10, 18), pady=4)
+        adv_strat_cb = RoundedSelect(card, textvariable=adv_strat_var, width=142, height=34,
+                                     values=list(self.STRATEGY_LABELS.values()), font=FONT, bg=THEME["card"])
+        adv_strat_cb.grid(row=3, column=1, sticky="w", padx=(10, 18), pady=4)
 
         hero_lbl_row = tk.Frame(card, bg=THEME["card"])
-        hero_lbl_row.grid(row=2, column=2, sticky="w", pady=4)
+        hero_lbl_row.grid(row=3, column=2, sticky="w", pady=4)
         tk.Label(hero_lbl_row, text="英雄策略", font=FONT, bg=THEME["card"], fg=THEME["text_sub"]).pack(side="left")
         HelpTooltipIcon(
             hero_lbl_row,
@@ -2673,14 +1930,30 @@ class App:
         ).pack(side="left", padx=(4, 0))
 
         adv_hero_var = tk.StringVar(value=self.HERO_STRATEGY_LABELS[self.hero_strategy])
-        RoundedSelect(card, textvariable=adv_hero_var, width=148, height=34,
-                      values=list(self.HERO_STRATEGY_LABELS.values()), font=FONT, bg=THEME["card"]).grid(
-            row=2, column=3, sticky="w", padx=(10, 0), pady=4)
+        adv_hero_cb = RoundedSelect(card, textvariable=adv_hero_var, width=148, height=34,
+                                    values=list(self.HERO_STRATEGY_LABELS.values()), font=FONT, bg=THEME["card"])
+        adv_hero_cb.grid(row=3, column=3, sticky="w", padx=(10, 0), pady=4)
+
+        def _on_adv_global_change(_=None):
+            g_key = self.GLOBAL_STRATEGY_KEYS.get(adv_global_var.get(), "custom")
+            if g_key == "default":
+                adv_strat_var.set(self.STRATEGY_LABELS["default"])
+                adv_hero_var.set(self.HERO_STRATEGY_LABELS["default"])
+            elif g_key == "weekly_perm_optimal":
+                adv_strat_var.set(self.STRATEGY_LABELS["weekly_perm_optimal"])
+                adv_hero_var.set(self.HERO_STRATEGY_LABELS["achievement_priority"])
+
+        def _on_adv_sub_change(_=None):
+            adv_global_var.set(self.GLOBAL_STRATEGY_LABELS["custom"])
+
+        adv_global_cb.bind("<<ComboboxSelected>>", _on_adv_global_change)
+        adv_strat_cb.bind("<<ComboboxSelected>>", _on_adv_sub_change)
+        adv_hero_cb.bind("<<ComboboxSelected>>", _on_adv_sub_change)
 
         # 分组 2：节奏与防检测（3 行紧凑排列，输入框宽 68px）
-        tk.Frame(card, bg=THEME["border"], height=1).grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 4))
+        tk.Frame(card, bg=THEME["border"], height=1).grid(row=4, column=0, columnspan=4, sticky="ew", pady=(5, 3))
         tk.Label(card, text="节奏与防检测", font=FONT_B, bg=THEME["card"], fg=THEME["primary"]).grid(
-            row=4, column=0, columnspan=4, sticky="w", pady=(0, 4))
+            row=5, column=0, columnspan=4, sticky="w", pady=(0, 4))
 
         gap_min_var = tk.StringVar(value=self.gap_min_val)
         gap_max_var = tk.StringVar(value=self.gap_max_val)
@@ -2689,7 +1962,7 @@ class App:
         rest_min_var = tk.StringVar(value=self.rest_min_val)
         rest_max_var = tk.StringVar(value=self.rest_max_val)
 
-        r = 5
+        r = 6
         for lbl_txt, v_lo, v_hi, hint_txt in (
             ("对局间隔", gap_min_var, gap_max_var, "分钟（默认 1~3，0=不等待）"),
             ("连续对局时长", play_min_var, play_max_var, "分钟（默认 40~60，0=不休息）"),
@@ -2714,18 +1987,26 @@ class App:
         r += 1
 
         adv_daily_var = tk.BooleanVar(value=bool(self.auto_claim_var.get()))
-        adv_ach_var = tk.BooleanVar(value=bool(self.auto_claim_ach_var.get()))
+        adv_week_ach_var = tk.BooleanVar(value=bool(self.auto_claim_week_ach_var.get()))
+        adv_perm_ach_var = tk.BooleanVar(value=bool(self.auto_claim_perm_ach_var.get()))
         chk_pair = tk.Frame(card, bg=THEME["card"])
-        chk_pair.grid(row=r, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        chk_pair.grid(row=r, column=0, columnspan=4, sticky="ew", pady=(0, 6))
+        chk_pair.grid_columnconfigure((0, 1, 2), weight=1, uniform="chk")
         RoundedCheckbutton(
-            chk_pair, text="自动领取任务奖励", variable=adv_daily_var, font=FONT, bg=THEME["card"],
-        ).pack(side="left", padx=(0, 24))
+            chk_pair, text="自动领取每日任务", variable=adv_daily_var, font=FONT, bg=THEME["card"],
+        ).grid(row=0, column=0, sticky="w")
         RoundedCheckbutton(
-            chk_pair, text="自动领取成就奖励", variable=adv_ach_var, font=FONT, bg=THEME["card"],
-        ).pack(side="left", padx=(0, 6))
+            chk_pair, text="自动领取周成就", variable=adv_week_ach_var, font=FONT, bg=THEME["card"],
+        ).grid(row=0, column=1, sticky="w")
+        perm_wrap = tk.Frame(chk_pair, bg=THEME["card"])
+        perm_wrap.grid(row=0, column=2, sticky="w")
+        RoundedCheckbutton(
+            perm_wrap, text="自动领取永久成就", variable=adv_perm_ach_var, font=FONT, bg=THEME["card"],
+        ).pack(side="left", padx=(0, 4))
         HelpTooltipIcon(
-            chk_pair,
-            "勾选后将在每次挂机首局开始前与每局结束后静默检测并自动领取对应奖励。",
+            perm_wrap,
+            "勾选后将在每次挂机首局开始前与每局结束后静默检测并自动领取对应奖励；\n"
+            "「自动领取永久成就」默认不勾选，避免误领未打算领取的永久成就。",
         ).pack(side="left")
         r += 1
 
@@ -2797,6 +2078,9 @@ class App:
             if adv_mode_var.get() != self.mode_var.get():
                 self.mode_var.set(adv_mode_var.get())
                 self.on_combat_mode_change()
+            if adv_global_var.get() != self.global_strategy_var.get():
+                self.global_strategy_var.set(adv_global_var.get())
+                self.on_global_strategy_change()
             if adv_strat_var.get() != self.strategy_var.get():
                 self.strategy_var.set(adv_strat_var.get())
                 self.on_strategy_change()
@@ -2805,8 +2089,10 @@ class App:
                 self.on_hero_strategy_change()
             self.auto_claim_var.set(bool(adv_daily_var.get()))
             self.on_auto_claim_toggle()
-            self.auto_claim_ach_var.set(bool(adv_ach_var.get()))
-            self.on_auto_claim_ach_toggle()
+            self.auto_claim_week_ach_var.set(bool(adv_week_ach_var.get()))
+            self.on_auto_claim_week_ach_toggle()
+            self.auto_claim_perm_ach_var.set(bool(adv_perm_ach_var.get()))
+            self.on_auto_claim_perm_ach_toggle()
 
             self.gap_min_val, self.gap_max_val = g_res[0], g_res[1]
             self.play_min_val, self.play_max_val = p_res[0], p_res[1]
@@ -2824,10 +2110,11 @@ class App:
         def reset_defaults():
             self.rid_entry.set_value("")
             adv_mode_var.set(self.MODE_LABELS.get(botmod.DEFAULT_COMBAT_MODE, "限伤"))
-            adv_strat_var.set(self.STRATEGY_LABELS.get(botmod.DEFAULT_SKILL_STRATEGY, "默认策略"))
-            adv_hero_var.set(self.HERO_STRATEGY_LABELS[botmod.DEFAULT_HERO_STRATEGY])
+            adv_global_var.set(self.GLOBAL_STRATEGY_LABELS.get(botmod.DEFAULT_GLOBAL_STRATEGY, "默认（全默认）"))
+            _on_adv_global_change()
             adv_daily_var.set(botmod.DEFAULT_AUTO_CLAIM_DAILY)
-            adv_ach_var.set(botmod.DEFAULT_AUTO_CLAIM_ACH)
+            adv_week_ach_var.set(botmod.DEFAULT_AUTO_CLAIM_WEEK_ACH)
+            adv_perm_ach_var.set(botmod.DEFAULT_AUTO_CLAIM_PERM_ACH)
             gap_min_var.set(str(int(botmod.DEFAULT_GAP_MIN)))
             gap_max_var.set(str(int(botmod.DEFAULT_GAP_MAX)))
             play_min_var.set(str(int(botmod.DEFAULT_PLAY_MIN)))
@@ -2858,6 +2145,16 @@ class App:
         win.protocol("WM_DELETE_WINDOW", _close_win)
         self._center_modal(win)
         win.grab_set()
+
+    def on_global_strategy_change(self, _=None):
+        label = self.global_strategy_var.get()
+        key = self.GLOBAL_STRATEGY_KEYS.get(label, "custom")
+        self.global_strategy = key
+        botmod.save_global_strategy(key)
+        self._refresh_adv_summary()
+        self._log("[系统] 全局策略已切换为：%s（已保存）" % label, "sys")
+        if self.bot:
+            self.bot.global_strategy = key
 
     def on_hero_strategy_change(self, _=None):
         label = self.hero_strategy_var.get()
@@ -2905,14 +2202,25 @@ class App:
         if self.bot:
             self.bot.auto_claim_daily = enabled
 
-    def on_auto_claim_ach_toggle(self):
-        enabled = bool(self.auto_claim_ach_var.get())
-        self.auto_claim_ach = enabled
-        botmod.save_auto_claim_ach(enabled)
+    def on_auto_claim_week_ach_toggle(self):
+        enabled = bool(self.auto_claim_week_ach_var.get())
+        self.auto_claim_week_ach = enabled
+        botmod.save_auto_claim_week_ach(enabled)
         self._refresh_adv_summary()
-        self._log_debug("[系统] 自动领取成就奖励：%s（已保存）" % ("开启" if enabled else "关闭"), "sys")
+        self._log_debug("[系统] 自动领取周成就：%s（已保存）" % ("开启" if enabled else "关闭"), "sys")
         if self.bot:
-            self.bot.auto_claim_ach = enabled
+            self.bot.auto_claim_week_ach = enabled
+            self.bot.auto_claim_ach = bool(enabled or self.auto_claim_perm_ach)
+
+    def on_auto_claim_perm_ach_toggle(self):
+        enabled = bool(self.auto_claim_perm_ach_var.get())
+        self.auto_claim_perm_ach = enabled
+        botmod.save_auto_claim_perm_ach(enabled)
+        self._refresh_adv_summary()
+        self._log_debug("[系统] 自动领取永久成就：%s（已保存）" % ("开启" if enabled else "关闭"), "sys")
+        if self.bot:
+            self.bot.auto_claim_perm_ach = enabled
+            self.bot.auto_claim_ach = bool(self.auto_claim_week_ach or enabled)
 
     def _get_effective_rid_raw(self):
         if self.adv_win and self.adv_win.winfo_exists() and self.rid_entry is not None:
@@ -3169,8 +2477,10 @@ class App:
                                              limit_dmg=limit_dmg,
                                              skill_strategy=self.skill_strategy,
                                              hero_strategy=self.hero_strategy,
+                                             global_strategy=self.global_strategy,
                                              auto_claim_daily=self.auto_claim_daily,
-                                             auto_claim_ach=self.auto_claim_ach,
+                                             auto_claim_week_ach=self.auto_claim_week_ach,
+                                             auto_claim_perm_ach=self.auto_claim_perm_ach,
                                              round_mode=round_mode)
             self.bot.run()
         except Exception as e:

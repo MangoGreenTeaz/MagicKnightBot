@@ -1,0 +1,40 @@
+[
+  {
+    "group": "每周累计玩法签到",
+    "cycle": "weekly",
+    "type": 5,
+    "tiers": [
+      {"taskId": 62291, "target": 1, "unit": "天", "rewards": {"骑士币": 500}},
+      {"taskId": 62292, "target": 2, "unit": "天", "rewards": {"骑士币": 500}},
+      {"taskId": 62293, "target": 3, "unit": "天", "rewards": {"骑士币": 1000}},
+      {"taskId": 62294, "target": 4, "unit": "天", "rewards": {"骑士币": 1000}},
+      {"taskId": 62295, "target": 5, "unit": "天", "rewards": {"骑士币": 1000, "陪伴印章": 10}},
+      {"taskId": 62296, "target": 6, "unit": "天", "rewards": {"骑士币": 1500, "陪伴印章": 20}},
+      {"taskId": 62297, "target": 7, "unit": "天", "rewards": {"骑士币": 1500, "陪伴印章": 30}}
+    ]
+  },
+  {
+    "group": "每日开启闯关玩法",
+    "cycle": "daily",
+    "type": 4,
+    "tiers": [
+      {"taskId": 62298, "target": 5, "unit": "局", "rewards": {"骑士币": 500}},
+      {"taskId": 62299, "target": 10, "unit": "局", "rewards": {"骑士币": 1000}},
+      {"taskId": 62300, "target": 15, "unit": "局", "rewards": {"骑士币": 1500}}
+    ]
+  },
+  {
+    "group": "每日成功闯关次数",
+    "cycle": "daily",
+    "type": 3,
+    "tiers": [
+      {"taskId": 62305, "target": 3, "unit": "关", "rewards": {"骑士币": 500, "陪伴印章": 20}},
+      {"taskId": 62306, "target": 5, "unit": "关", "rewards": {"骑士币": 800, "陪伴印章": 50}},
+      {"taskId": 62307, "target": 10, "unit": "关", "rewards": {"骑士币": 1200, "陪伴印章": 80}},
+      {"taskId": 62308, "target": 15, "unit": "关", "rewards": {"骑士币": 1000, "陪伴印章": 100}},
+      {"taskId": 62309, "target": 20, "unit": "关", "rewards": {"骑士币": 1500, "陪伴印章": 150}},
+      {"taskId": 62310, "target": 30, "unit": "关", "rewards": {"骑士币": 2000, "陪伴印章": 200}},
+      {"taskId": 62311, "target": 50, "unit": "关", "rewards": {"骑士币": 3000, "陪伴印章": 300}, "note": "需额外体力（每日免费上限30体力）"}
+    ]
+  }
+]

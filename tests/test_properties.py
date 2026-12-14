@@ -347,6 +347,154 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         ]
         self.assertEqual(botmod.MagicKnightBot._parse_settle_label_nodes(nodes), {"骑士币": 634})
 
+    # ------------------------------------------------------------------
+    # Property 12 (英雄-选卡联动：暂避待出战已解锁英雄自带技能，不误伤已选技能升级)
+    # ------------------------------------------------------------------
+    def test_prop_deferred_innate_skills_invariant(self):
+        b = botmod.MagicKnightBot(skill_strategy="weekly_achievement", hero_strategy="achievement_priority")
+        b.active_skill_strategy = "weekly_achievement"
+        b.weekly_skill_counts = {"陨石": 5, "月光斩": 5, "火球": 30}
+
+        unlocked = [{"hcid": 4, "hid": 1, "level": 7}, {"hcid": 2, "hid": 2, "level": 3}]
+        hero_prog = {4: (10, 30), 2: (0, 30)}
+        b._update_deferred_innate_skills(unlocked, active_hcid=4, hero_prog=hero_prog)
+        self.assertEqual(b.deferred_innate_skills, {"月光斩"})
+
+        # 新卡：非暂避未完成技能(陨石) > 暂避未完成技能(月光斩) > 已完成技能(火球)
+        s_meteor = b.score_card("陨石", 0, True, 2, 0, False)
+        s_moon_new = b.score_card("月光斩", 0, True, 2, 0, False)
+        s_fire_done_max = b.score_card("火球", 5, False, 2, 0, True)
+        self.assertGreater(s_meteor, s_moon_new)
+        self.assertGreater(s_moon_new, s_fire_done_max)
+
+    # ------------------------------------------------------------------
+    # Property 13 (成就双修(全托管)：同时代理英雄与选卡，周30优先 + 永久30->50->100->200接力)
+    # ------------------------------------------------------------------
+    def test_prop_weekly_perm_optimal_strategy_invariants(self):
+        b = botmod.MagicKnightBot(skill_strategy="weekly_perm_optimal", hero_strategy="default")
+        self.assertEqual(b.effective_hero_strategy, "achievement_priority")
+        b.active_skill_strategy = "weekly_perm_optimal"
+        b.weekly_skill_counts = {
+            "陨石": 10,     # w<30
+            "火球": 30,     # w>=30, p in 30..49 (75/槽)
+            "闪电": 30,     # w>=30, p in 50..99 (60/槽)
+            "激光": 30,     # w>=30, p in 100..199 (50/槽)
+            "炸弹": 30,     # w>=30, p>=200 (毕业)
+        }
+        b.perm_skill_counts = {
+            "陨石": 10,
+            "火球": 35,
+            "闪电": 60,
+            "激光": 120,
+            "炸弹": 200,
+        }
+        sc_w = b.score_card("陨石", 0, True, 1, 0, False)
+        sc_p30 = b.score_card("火球", 0, True, 1, 0, False)
+        sc_p50 = b.score_card("闪电", 0, True, 1, 0, False)
+        sc_p100 = b.score_card("激光", 0, True, 1, 0, False)
+        sc_done_max = b.score_card("炸弹", 5, False, 1, 0, True)
+        self.assertGreater(sc_w, sc_p30)
+        self.assertGreater(sc_p30, sc_p50)
+        self.assertGreater(sc_p50, sc_p100)
+        self.assertGreater(sc_p100, sc_done_max)
+
+        # 验证英雄永久边际收益排序键：30..49 > 50..199 > 0..29 > >=200
+        self.assertLess(b._perm_hero_band_key(35), b._perm_hero_band_key(60))
+        self.assertLess(b._perm_hero_band_key(60), b._perm_hero_band_key(10))
+        self.assertLess(b._perm_hero_band_key(10), b._perm_hero_band_key(200))
+
+    # ------------------------------------------------------------------
+    # Property 14 (跨周重置哨兵与局后乐观增量更新)
+    # ------------------------------------------------------------------
+    def test_prop_week_rollover_and_optimistic_skill_cache(self):
+        import datetime as _dt
+        tz8 = _dt.timezone(_dt.timedelta(hours=8))
+        sun_night = _dt.datetime(2026, 12, 13, 23, 59, 0, tzinfo=tz8).timestamp()
+        mon_early = _dt.datetime(2026, 12, 14, 0, 4, 0, tzinfo=tz8).timestamp()
+        mon_reset = _dt.datetime(2026, 12, 14, 0, 6, 0, tzinfo=tz8).timestamp()
+
+        b = botmod.MagicKnightBot(skill_strategy="weekly_perm_optimal")
+        b._cached_week_key = b._current_week_key(sun_night)
+        b.weekly_skill_counts = {"火球": 30, "陨石": 12}
+        b.perm_skill_counts = {"火球": 45, "陨石": 20}
+        b.deferred_innate_skills = {"月光斩"}
+
+        # 周一 00:04 尚未跨过 00:05 边界，不触发清空
+        self.assertFalse(b._check_week_rollover(mon_early))
+        self.assertEqual(b.weekly_skill_counts.get("火球"), 30)
+
+        # 周一 00:06 跨周重置：清空周缓存与避让集合，保留永久缓存
+        self.assertTrue(b._check_week_rollover(mon_reset))
+        self.assertEqual(b.weekly_skill_counts, {})
+        self.assertEqual(b.deferred_innate_skills, set())
+        self.assertEqual(b.perm_skill_counts.get("火球"), 45)
+
+        # 局后乐观增量：同时递增本局已选主动技能 + 当前出战英雄自带技能
+        b.weekly_skill_counts = {"火球": 29, "陨石": 10}
+        b.perm_skill_counts = {"火球": 45, "陨石": 20}
+        b.current_hcid = 4  # 火球
+        b._skill_archive = {
+            "陨石": {"picked": 2, "seen": 3},
+            "寒冰箭": {"picked": 0, "seen": 2},  # 未选不应增加
+            "攻击力": {"picked": 1, "seen": 1},  # 被动不应计入
+        }
+        b._apply_round_skill_increments()
+        self.assertEqual(b.weekly_skill_counts["火球"], 30)
+        self.assertEqual(b.weekly_skill_counts["陨石"], 11)
+        self.assertNotIn("寒冰箭", b.weekly_skill_counts)
+        self.assertNotIn("攻击力", b.weekly_skill_counts)
+        self.assertEqual(b.perm_skill_counts["火球"], 46)
+        self.assertEqual(b.perm_skill_counts["陨石"], 21)
+
+    # ------------------------------------------------------------------
+    # Property 15 (缺失技能安全回退 + 收尾低体力避让释放)
+    # ------------------------------------------------------------------
+    def test_prop_missing_skill_keys_and_endgame_defer_release(self):
+        import datetime as _dt
+        tz8 = _dt.timezone(_dt.timedelta(hours=8))
+        b = botmod.MagicKnightBot(skill_strategy="weekly_perm_optimal")
+        b.active_skill_strategy = "weekly_perm_optimal"
+        b.weekly_skill_counts = {"火球": 30, "闪电": 30}
+        b.perm_skill_counts = {"火球": 40}  # 闪电缺失于 perm_skill_counts
+
+        # 缺失于 weekly_skill_counts 的已知技能("陨石")视作 0/30 未完成(> 火球 30/30)
+        sc_missing_week = b.score_card("陨石", 0, True, 1, 0, False)
+        sc_fire_p40 = b.score_card("火球", 0, True, 1, 0, False)
+        sc_bolt_missing_perm = b.score_card("闪电", 0, True, 1, 0, False)
+        self.assertGreater(sc_missing_week, sc_fire_p40)
+        # 闪电 perm 缺失应走中性保底(200000)，不得冒充 30..49 高优区(230000)
+        self.assertGreater(sc_fire_p40, sc_bolt_missing_perm)
+
+        # 低体力(<=2)释放避让集合
+        unlocked = [{"hcid": 4, "hid": 1, "level": 7}, {"hcid": 2, "hid": 2, "level": 3}]
+        hero_prog = {4: (10, 30), 2: (0, 30)}
+        b.free_left = 2
+        b._update_deferred_innate_skills(unlocked, active_hcid=4, hero_prog=hero_prog)
+        self.assertEqual(b.deferred_innate_skills, set())
+
+        # 周日 23:00 距离周一 00:00 < 2 小时
+        sun_2300 = _dt.datetime(2026, 12, 13, 23, 0, 0, tzinfo=tz8).timestamp()
+        self.assertTrue(b._is_near_weekly_reset(hours=2.0, now_ts=sun_2300))
+
+    # ------------------------------------------------------------------
+    # Property 16 (全局策略预设覆盖与自定义自由组合不变量)
+    # ------------------------------------------------------------------
+    def test_prop_global_strategy_custom_and_preset(self):
+        # 1) 全局预设 weekly_perm_optimal 强制覆盖技能=weekly_perm_optimal、英雄=achievement_priority
+        b_full = botmod.MagicKnightBot(global_strategy="weekly_perm_optimal", skill_strategy="default", hero_strategy="default")
+        self.assertEqual(b_full.skill_strategy, "weekly_perm_optimal")
+        self.assertEqual(b_full.effective_hero_strategy, "achievement_priority")
+
+        # 2) 全局预设 default 强制覆盖技能=default、英雄=default
+        b_def = botmod.MagicKnightBot(global_strategy="default", skill_strategy="weekly_perm_optimal", hero_strategy="achievement_priority")
+        self.assertEqual(b_def.skill_strategy, "default")
+        self.assertEqual(b_def.effective_hero_strategy, "default")
+
+        # 3) 全局=custom 时，允许自由组合（例如技能=周成就+永久接力，英雄=默认不切换）
+        b_cust = botmod.MagicKnightBot(global_strategy="custom", skill_strategy="weekly_perm_optimal", hero_strategy="default")
+        self.assertEqual(b_cust.skill_strategy, "weekly_perm_optimal")
+        self.assertEqual(b_cust.effective_hero_strategy, "default")
+
 
 if __name__ == "__main__":
     unittest.main()

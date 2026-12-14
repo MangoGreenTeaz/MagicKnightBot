@@ -109,648 +109,38 @@ def ensure_playwright_driver():
         os.environ["PLAYWRIGHT_NODEJS_PATH"] = node_exe
         pw_drv.compute_driver_executable = lambda: (node_exe, cli_js)
         pw_tr.compute_driver_executable = lambda: (node_exe, cli_js)
-CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
-STATS_FILE = os.path.join(DATA_DIR, "daily_stats.json")
-DEFAULT_RID = 84452
-DEFAULT_SKILL_STRATEGY = "default"       # default | weekly_achievement
-DEFAULT_HERO_STRATEGY = "default"        # default | achievement_priority
-DEFAULT_COMBAT_MODE = "limit_dmg"        # limit_dmg | god
-DEFAULT_AUTO_CLAIM_DAILY = True
-DEFAULT_AUTO_CLAIM_ACH = True
-DEFAULT_ROUND_MODE = "unlimited_free"    # unlimited_coin | unlimited_free | custom
-DEFAULT_CUSTOM_ROUNDS = 1
-DEFAULT_GAP_MIN = 1.0                    # 局间随机间隔下限（分钟）
-DEFAULT_GAP_MAX = 3.0                    # 局间随机间隔上限（分钟）
-DEFAULT_PLAY_MIN = 40.0                  # 连续对局时长下限（分钟）
-DEFAULT_PLAY_MAX = 60.0                  # 连续对局时长上限（分钟）
-DEFAULT_REST_MIN = 5.0                   # 休息时长下限（分钟）
-DEFAULT_REST_MAX = 20.0                  # 休息时长上限（分钟）
-DEFAULT_THEME_MODE = "light"             # dark | light（默认浅色模式）
-AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
-
-
-def load_config():
-    """读取本地持久化配置（DATA_DIR/config.json）"""
-    try:
-        if os.path.isfile(CONFIG_FILE):
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
-    except Exception:
-        pass
-    return {}
-
-
-def save_config(cfg):
-    """写入本地持久化配置（DATA_DIR/config.json）"""
-    try:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
-        return True
-    except Exception:
-        return False
-
-
-def get_saved_rid():
-    """读取本地已保存的用户自定义房间号；无记录或无效时返回空串"""
-    raw = str(load_config().get("rid") or "").strip()
-    return raw if (raw.isdigit() and int(raw) > 0) else ""
-
-
-def save_rid(rid):
-    """保存或重置本地房间号记忆（传入空串/None 表示清空并恢复默认）"""
-    cfg = load_config()
-    val = str(rid or "").strip()
-    if val and val.isdigit() and int(val) > 0:
-        cfg["rid"] = val
-    else:
-        cfg.pop("rid", None)
-    return save_config(cfg)
-
-
-def get_saved_skill_strategy():
-    """读取本地保存的技能选择策略（默认 'default'）"""
-    val = str(load_config().get("skill_strategy") or "").strip()
-    return val if val in ("default", "weekly_achievement") else DEFAULT_SKILL_STRATEGY
-
-
-def save_skill_strategy(strategy):
-    """持久化技能选择策略"""
-    cfg = load_config()
-    cfg["skill_strategy"] = strategy if strategy in ("default", "weekly_achievement") else DEFAULT_SKILL_STRATEGY
-    return save_config(cfg)
-
-
-def get_saved_hero_strategy():
-    """读取本地保存的英雄选择策略（默认 'default'）"""
-    val = str(load_config().get("hero_strategy") or "").strip()
-    return val if val in ("default", "achievement_priority") else DEFAULT_HERO_STRATEGY
-
-
-def save_hero_strategy(strategy):
-    """持久化英雄选择策略（default | achievement_priority）"""
-    cfg = load_config()
-    cfg["hero_strategy"] = strategy if strategy in ("default", "achievement_priority") else DEFAULT_HERO_STRATEGY
-    return save_config(cfg)
-
-
-def get_saved_combat_mode():
-    """读取本地保存的战斗模式（默认 'limit_dmg'）"""
-    val = str(load_config().get("combat_mode") or "").strip()
-    return val if val in ("limit_dmg", "god") else DEFAULT_COMBAT_MODE
-
-
-def save_combat_mode(mode):
-    """持久化战斗模式（limit_dmg | god）"""
-    cfg = load_config()
-    cfg["combat_mode"] = mode if mode in ("limit_dmg", "god") else DEFAULT_COMBAT_MODE
-    return save_config(cfg)
-
-
-def get_saved_auto_claim_daily():
-    """读取本地保存的「自动领取每日任务奖励」开关（默认 True）"""
-    val = load_config().get("auto_claim_daily")
-    return bool(val) if isinstance(val, bool) else DEFAULT_AUTO_CLAIM_DAILY
-
-
-def save_auto_claim_daily(enabled):
-    """持久化「自动领取每日任务奖励」开关"""
-    cfg = load_config()
-    cfg["auto_claim_daily"] = bool(enabled)
-    return save_config(cfg)
-
-
-def get_saved_auto_claim_ach():
-    """读取本地保存的「自动领取图鉴奖励」开关（默认 True）"""
-    val = load_config().get("auto_claim_ach")
-    return bool(val) if isinstance(val, bool) else DEFAULT_AUTO_CLAIM_ACH
-
-
-def save_auto_claim_ach(enabled):
-    """持久化「自动领取图鉴奖励」开关"""
-    cfg = load_config()
-    cfg["auto_claim_ach"] = bool(enabled)
-    return save_config(cfg)
-
-
-def get_saved_gap():
-    """读取本地保存的局间随机间隔 (gap_min, gap_max) 字符串（单位：分钟），无记录返回 ('1', '3')"""
-    cfg = load_config()
-    if "gap_min_val" in cfg or "gap_max_val" in cfg:
-        lo = str(cfg.get("gap_min_val") or "0").strip()
-        hi = str(cfg.get("gap_max_val") or "0").strip()
-        return lo, hi
-    return str(int(DEFAULT_GAP_MIN)), str(int(DEFAULT_GAP_MAX))
-
-
-def save_gap(gap_min, gap_max):
-    """持久化局间随机间隔（单位：分钟）"""
-    cfg = load_config()
-    lo = str(gap_min if gap_min is not None else "").strip()
-    hi = str(gap_max if gap_max is not None else "").strip()
-    cfg["gap_min_val"] = lo if lo else "0"
-    cfg["gap_max_val"] = hi if hi else "0"
-    cfg.pop("gap_sec_min", None)
-    cfg.pop("gap_sec_max", None)
-    cfg.pop("gap_min", None)
-    cfg.pop("gap_max", None)
-    return save_config(cfg)
-
-
-def _get_saved_range(key_min, key_max, def_min, def_max):
-    cfg = load_config()
-    if key_min in cfg or key_max in cfg:
-        lo = str(cfg.get(key_min) or "0").strip()
-        hi = str(cfg.get(key_max) or "0").strip()
-        return lo, hi
-    return str(int(def_min)), str(int(def_max))
-
-
-def _save_range(key_min, key_max, val_min, val_max):
-    cfg = load_config()
-    lo = str(val_min if val_min is not None else "").strip()
-    hi = str(val_max if val_max is not None else "").strip()
-    cfg[key_min] = lo if lo else "0"
-    cfg[key_max] = hi if hi else "0"
-    return save_config(cfg)
-
-
-def get_saved_play_duration():
-    """读取连续对局时长随机区间（单位：分钟），默认 ('40', '60')"""
-    return _get_saved_range("play_min", "play_max", DEFAULT_PLAY_MIN, DEFAULT_PLAY_MAX)
-
-
-def save_play_duration(play_min, play_max):
-    """持久化连续对局时长随机区间（单位：分钟）"""
-    return _save_range("play_min", "play_max", play_min, play_max)
-
-
-def get_saved_rest_duration():
-    """读取休息时长随机区间（单位：分钟），默认 ('5', '20')"""
-    return _get_saved_range("rest_min", "rest_max", DEFAULT_REST_MIN, DEFAULT_REST_MAX)
-
-
-def save_rest_duration(rest_min, rest_max):
-    """持久化休息时长随机区间（单位：分钟）"""
-    return _save_range("rest_min", "rest_max", rest_min, rest_max)
-
-
-def get_saved_round_mode():
-    """读取本地保存的局数模式（unlimited_free | custom），旧配置 unlimited_coin 自动迁移为 unlimited_free"""
-    val = str(load_config().get("round_mode") or "").strip()
-    return val if val in ("unlimited_free", "custom") else DEFAULT_ROUND_MODE
-
-
-def save_round_mode(mode):
-    """持久化局数模式"""
-    cfg = load_config()
-    cfg["round_mode"] = mode if mode in ("unlimited_free", "custom") else DEFAULT_ROUND_MODE
-    return save_config(cfg)
-
-
-def get_saved_theme_mode():
-    """读取本地保存的界面主题（dark | light）"""
-    val = str(load_config().get("theme") or "").strip()
-    return val if val in ("dark", "light") else DEFAULT_THEME_MODE
-
-
-def save_theme_mode(mode):
-    """持久化界面主题"""
-    cfg = load_config()
-    cfg["theme"] = mode if mode in ("dark", "light") else DEFAULT_THEME_MODE
-    return save_config(cfg)
-
-
-def get_avatar_path(uid):
-    """返回本地已缓存的圆形头像 PNG 路径，不存在则返回 None"""
-    uid_s = str(uid or "").strip()
-    if not uid_s or uid_s == "default":
-        return None
-    p = os.path.join(AVATAR_DIR, f"{uid_s}.png")
-    return p if os.path.isfile(p) else None
-
-
-def _save_circle_avatar_png(src_path, dst_path, size=38):
-    """使用 Windows GDI+ 将任意头像图片裁剪缩放为透明底圆形 PNG（零第三方依赖）"""
-    if sys.platform != "win32":
-        return False
-    import ctypes
-    gdip = ctypes.windll.gdiplus
-
-    class GdiplusStartupInput(ctypes.Structure):
-        _fields_ = [
-            ("GdiplusVersion", ctypes.c_uint32),
-            ("DebugEventCallback", ctypes.c_void_p),
-            ("SuppressBackgroundThread", ctypes.c_int),
-            ("SuppressExternalCodecs", ctypes.c_int),
-        ]
-
-    class GUID(ctypes.Structure):
-        _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16),
-                    ("Data3", ctypes.c_uint16), ("Data4", ctypes.c_uint8 * 8)]
-
-    png_clsid = GUID(0x557CF406, 0x1A04, 0x11D3, (ctypes.c_uint8 * 8)(0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E))
-    token = ctypes.c_ulonglong()
-    si = GdiplusStartupInput(1, None, 0, 0)
-    if gdip.GdiplusStartup(ctypes.byref(token), ctypes.byref(si), None) != 0:
-        return False
-    src_img = ctypes.c_void_p()
-    dst_bmp = ctypes.c_void_p()
-    gfx = ctypes.c_void_p()
-    path = ctypes.c_void_p()
-    try:
-        if gdip.GdipLoadImageFromFile(ctypes.c_wchar_p(src_path), ctypes.byref(src_img)) != 0:
-            return False
-        if gdip.GdipCreateBitmapFromScan0(size, size, 0, 0x26200A, None, ctypes.byref(dst_bmp)) != 0:
-            return False
-        if gdip.GdipGetImageGraphicsContext(dst_bmp, ctypes.byref(gfx)) != 0:
-            return False
-        gdip.GdipGraphicsClear(gfx, ctypes.c_uint32(0x00000000))
-        gdip.GdipSetSmoothingMode(gfx, 4)
-        gdip.GdipSetInterpolationMode(gfx, 7)
-        gdip.GdipCreatePath(0, ctypes.byref(path))
-        gdip.GdipAddPathEllipse(path, ctypes.c_float(0.5), ctypes.c_float(0.5),
-                                ctypes.c_float(size - 1.0), ctypes.c_float(size - 1.0))
-        gdip.GdipSetClipPath(gfx, path, 0)
-        gdip.GdipDrawImageRectI(gfx, src_img, 0, 0, size, size)
-        return gdip.GdipSaveImageToFile(dst_bmp, ctypes.c_wchar_p(dst_path), ctypes.byref(png_clsid), None) == 0
-    finally:
-        if path:
-            gdip.GdipDeletePath(path)
-        if gfx:
-            gdip.GdipDeleteGraphics(gfx)
-        if dst_bmp:
-            gdip.GdipDisposeImage(dst_bmp)
-        if src_img:
-            gdip.GdipDisposeImage(src_img)
-        gdip.GdiplusShutdown(token)
-
-
-def fetch_and_save_avatar(uid, avt_url):
-    """下载斗鱼用户头像并持久化为圆形 PNG 到 DATA_DIR/avatars/<uid>.png"""
-    uid_s = str(uid or "").strip()
-    url_s = str(avt_url or "").strip()
-    if not uid_s or uid_s == "default" or not url_s.startswith("http"):
-        return None
-    try:
-        os.makedirs(AVATAR_DIR, exist_ok=True)
-        dst_png = os.path.join(AVATAR_DIR, f"{uid_s}.png")
-        url_tag = os.path.join(AVATAR_DIR, f"{uid_s}.url")
-        if os.path.isfile(dst_png) and os.path.isfile(url_tag):
-            with open(url_tag, "r", encoding="utf-8") as uf:
-                if uf.read().strip() == url_s:
-                    return dst_png
-        import urllib.request
-        raw_path = os.path.join(AVATAR_DIR, f"{uid_s}.raw.jpg")
-        req = urllib.request.Request(url_s, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=8) as resp, open(raw_path, "wb") as rf:
-            rf.write(resp.read())
-        tmp_png = os.path.join(AVATAR_DIR, f"{uid_s}.tmp.png")
-        if _save_circle_avatar_png(raw_path, tmp_png, size=38):
-            os.replace(tmp_png, dst_png)
-            with open(url_tag, "w", encoding="utf-8") as uf:
-                uf.write(url_s)
-        try:
-            os.remove(raw_path)
-        except Exception:
-            pass
-        if os.path.isfile(dst_png):
-            _notify_stats_changed()
-            return dst_png
-    except Exception:
-        pass
-    return None
-
-
-def get_saved_custom_rounds():
-    """读取本地保存的自定义局数（正整数；无记录或无效返回空串，由 UI 占位符回退为 1）"""
-    raw = str(load_config().get("custom_rounds") or "").strip()
-    return raw if (raw.isdigit() and int(raw) >= 1) else ""
-
-
-def save_custom_rounds(val):
-    """持久化自定义局数（正整数，空串表示清空并回退默认 1）"""
-    cfg = load_config()
-    s = str(val or "").strip()
-    if s.isdigit() and int(s) >= 1:
-        cfg["custom_rounds"] = str(int(s))
-    else:
-        cfg.pop("custom_rounds", None)
-    return save_config(cfg)
-
-
-# ---------------- 今日收益与对局数据统计（账号隔离 + 跨日重置） ----------------
-_STATS_SINKS = []
-
-
-def add_stats_sink(fn):
-    if fn not in _STATS_SINKS:
-        _STATS_SINKS.append(fn)
-
-
-def _notify_stats_changed():
-    for fn in list(_STATS_SINKS):
-        try:
-            fn()
-        except Exception:
-            pass
-
-
-_STATS_LOCK = threading.RLock()
-
-REWARD_NAME_ALIASES = {
-    "金币": "骑士币",
-    "骑士币": "骑士币",
-    "英雄碎片": "英雄碎片",
-    "碎片": "英雄碎片",
-    "装备宝箱": "装备宝箱",
-    "宝箱": "装备宝箱",
-    "陪伴印章": "陪伴印章",
-    "印章": "陪伴印章",
-    "鱼丸": "鱼丸",
-    "个人额...": "个人额外亲密度buff",
-    "个人额…": "个人额外亲密度buff",
-    "个人额度": "个人额外亲密度buff",
-    "个人额外亲密度": "个人额外亲密度buff",
-    "个人额外亲密度buff": "个人额外亲密度buff",
-}
-
-
-def _norm_reward_num(val):
-    """规范化奖励数量：排除布尔/NaN/Inf，整数保留 int，小数保留最多 2 位小数"""
-    import math
-    if isinstance(val, bool) or val is None:
-        return 0
-    try:
-        raw = float(val)
-    except Exception:
-        return 0
-    if not math.isfinite(raw):
-        return 0
-    f = round(raw, 2)
-    if f <= 0:
-        return 0
-    return int(f) if f.is_integer() else f
-
-
-def normalize_reward_name(name):
-    """奖励名称归一化：统一别名（如 金币 -> 骑士币）并清理多余空白"""
-    s = str(name or "").strip()
-    if not s:
-        return ""
-    return REWARD_NAME_ALIASES.get(s, s)
-
-
-def _today_str():
-    return datetime.datetime.now().strftime("%Y-%m-%d")
-
-
-def _load_stats_raw():
-    try:
-        if os.path.isfile(STATS_FILE):
-            with open(STATS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
-    except Exception:
-        pass
-    return {"last_account": {"uid": "default", "nn": "未登录账号"}, "accounts": {}}
-
-
-def _save_stats_raw(data):
-    try:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        tmp_path = STATS_FILE + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, STATS_FILE)
-        return True
-    except Exception:
-        return False
-
-
-def _ensure_today_account(data, uid, nn=""):
-    """确保指定账号处于今日统计周期；若跨日则归档旧数据并重置当日统计"""
-    today = _today_str()
-    uid_key = str(uid or "default").strip() or "default"
-    accounts = data.setdefault("accounts", {})
-    acc = accounts.get(uid_key)
-    if acc and acc.get("date") != today:
-        # 跨日自动归档旧数据到 logs/stats_archive_<date>.jsonl
-        try:
-            os.makedirs(LOGDIR, exist_ok=True)
-            arc_file = os.path.join(LOGDIR, "stats_archive_%s.jsonl" % acc.get("date", "old"))
-            with open(arc_file, "a", encoding="utf-8") as f:
-                f.write(json.dumps({"uid": uid_key, **acc}, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
-        acc = None
-    if not acc:
-        acc = {
-            "date": today,
-            "nn": nn or (accounts.get(uid_key) or {}).get("nn") or uid_key,
-            "battles": [],
-            "rewards_by_source": {"battle": {}, "daily_task": {}, "achievement": {}},
-        }
-        accounts[uid_key] = acc
-    elif nn:
-        acc["nn"] = nn
-    return uid_key, acc
-
-
-def set_current_account(uid, nn=""):
-    """更新当前登录账号信息并检查跨日状态"""
-    uid_key = str(uid or "").strip()
-    if not uid_key:
-        return
-    with _STATS_LOCK:
-        data = _load_stats_raw()
-        _, acc = _ensure_today_account(data, uid_key, nn=nn)
-        data["last_account"] = {"uid": uid_key, "nn": acc.get("nn") or uid_key}
-        _save_stats_raw(data)
-    _notify_stats_changed()
-
-
-def _build_stats_view(uid_key, acc, is_today=True):
-    rbs = acc.get("rewards_by_source") or {}
-    battle_r = {}
-    daily_r = {}
-    ach_r = {}
-    _merge_rewards(battle_r, rbs.get("battle"))
-    _merge_rewards(daily_r, rbs.get("daily_task"))
-    _merge_rewards(ach_r, rbs.get("achievement"))
-    total_r = {}
-    for src_dict in (battle_r, daily_r, ach_r):
-        _merge_rewards(total_r, src_dict)
-    norm_battles = []
-    for b in (acc.get("battles") or []):
-        nb = dict(b)
-        cr = {}
-        _merge_rewards(cr, b.get("rewards"))
-        nb["rewards"] = cr
-        norm_battles.append(nb)
-    return {
-        "uid": uid_key,
-        "nn": acc.get("nn") or uid_key,
-        "date": acc.get("date"),
-        "is_today": bool(is_today),
-        "battle_count": len(norm_battles),
-        "battles": norm_battles,
-        "rewards_total": total_r,
-        "rewards_by_source": {
-            "battle": battle_r,
-            "daily_task": daily_r,
-            "achievement": ach_r,
-        },
-    }
-
-
-def get_current_account_stats(uid=None):
-    """获取当前（或指定）账号的今日完整统计数据，自动处理跨日重置"""
-    with _STATS_LOCK:
-        data = _load_stats_raw()
-        last_acc = data.get("last_account") or {}
-        uid_key = str(uid or last_acc.get("uid") or "default")
-        nn = last_acc.get("nn") or ("未登录账号" if uid_key == "default" else uid_key)
-        uid_key, acc = _ensure_today_account(data, uid_key, nn=nn)
-        _save_stats_raw(data)
-        return _build_stats_view(uid_key, acc, is_today=True)
-
-
-def get_available_stats_dates(uid=None):
-    """获取当前（或指定）账号可查看的统计日期列表（按倒序排列，始终包含今日）"""
-    today = _today_str()
-    dates = {today}
-    with _STATS_LOCK:
-        data = _load_stats_raw()
-        last_acc = data.get("last_account") or {}
-        uid_key = str(uid or last_acc.get("uid") or "default")
-        nn = last_acc.get("nn") or ("未登录账号" if uid_key == "default" else uid_key)
-        uid_key, _ = _ensure_today_account(data, uid_key, nn=nn)
-        _save_stats_raw(data)
-        try:
-            if os.path.isdir(LOGDIR):
-                for fn in os.listdir(LOGDIR):
-                    m = re.match(r"^stats_archive_(\d{4}-\d{2}-\d{2})\.jsonl$", fn)
-                    if not m:
-                        continue
-                    d_str = m.group(1)
-                    p = os.path.join(LOGDIR, fn)
-                    try:
-                        with open(p, "r", encoding="utf-8") as f:
-                            for line in f:
-                                line = line.strip()
-                                if not line:
-                                    continue
-                                rec = json.loads(line)
-                                if str(rec.get("uid") or "default") == uid_key:
-                                    dates.add(d_str)
-                                    break
-                    except Exception:
-                        continue
-        except Exception:
-            pass
-    return sorted(dates, reverse=True)
-
-
-def get_account_stats_by_date(date_str=None, uid=None):
-    """按日期获取统计数据；若为今日或空则实时返回当日统计，否则从归档读取并合并"""
-    today = _today_str()
-    d_str = str(date_str or "").strip() or today
-    if d_str == today:
-        return get_current_account_stats(uid=uid)
-    with _STATS_LOCK:
-        data = _load_stats_raw()
-        last_acc = data.get("last_account") or {}
-        uid_key = str(uid or last_acc.get("uid") or "default")
-        nn = last_acc.get("nn") or ("未登录账号" if uid_key == "default" else uid_key)
-        merged_acc = {
-            "date": d_str,
-            "nn": nn,
-            "battles": [],
-            "rewards_by_source": {"battle": {}, "daily_task": {}, "achievement": {}},
-        }
-        arc_file = os.path.join(LOGDIR, "stats_archive_%s.jsonl" % d_str)
-        if os.path.isfile(arc_file):
-            try:
-                with open(arc_file, "r", encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        rec = json.loads(line)
-                        if str(rec.get("uid") or "default") != uid_key:
-                            continue
-                        if rec.get("nn"):
-                            merged_acc["nn"] = rec.get("nn")
-                        merged_acc["battles"].extend(rec.get("battles") or [])
-                        rbs = rec.get("rewards_by_source") or {}
-                        for src_k in ("battle", "daily_task", "achievement"):
-                            _merge_rewards(merged_acc["rewards_by_source"][src_k], rbs.get(src_k))
-            except Exception:
-                pass
-        return _build_stats_view(uid_key, merged_acc, is_today=False)
-
-
-def _merge_rewards(dst, src):
-    for k, v in (src or {}).items():
-        name = normalize_reward_name(k)
-        try:
-            amt = _norm_reward_num(v)
-        except Exception:
-            continue
-        if name and amt > 0:
-            dst[name] = _norm_reward_num((dst.get(name, 0) or 0) + amt)
-
-
-def format_rewards(rewards_dict):
-    """将奖励字典格式化为可读字符串，如 '骑士币 ×500, 个人额外亲密度 ×0.4'"""
-    norm = {}
-    _merge_rewards(norm, rewards_dict)
-    items = [(k, _norm_reward_num(v)) for k, v in norm.items() if _norm_reward_num(v) > 0]
-    if not items:
-        return "无"
-    return ", ".join("%s ×%s" % (k, ("%d" % v if isinstance(v, int) else "%g" % v)) for k, v in items)
-
-
-def record_battle_stats(uid, nn, start_ts, duration_sec, config_label, rewards=None, victory=False):
-    """Hook A：记录单局对局明细并累加对局结算奖励"""
-    with _STATS_LOCK:
-        data = _load_stats_raw()
-        uid_key, acc = _ensure_today_account(data, uid or (data.get("last_account") or {}).get("uid"), nn=nn)
-        if uid_key != "default":
-            data["last_account"] = {"uid": uid_key, "nn": acc.get("nn") or uid_key}
-        clean_rewards = {}
-        _merge_rewards(clean_rewards, rewards)
-        start_str = datetime.datetime.fromtimestamp(start_ts).strftime("%H:%M:%S")
-        acc.setdefault("battles", []).append({
-            "start_time": start_str,
-            "duration_sec": max(0, int(round(duration_sec))),
-            "config": str(config_label or "默认配置"),
-            "rewards": clean_rewards,
-            "victory": bool(victory),
-        })
-        rbs = acc.setdefault("rewards_by_source", {"battle": {}, "daily_task": {}, "achievement": {}})
-        _merge_rewards(rbs.setdefault("battle", {}), clean_rewards)
-        _save_stats_raw(data)
-    _notify_stats_changed()
-
-
-def record_source_rewards(uid, nn, source, rewards):
-    """Hook B/C：累加每日任务(daily_task)或图鉴(achievement)来源的奖励"""
-    if source not in ("battle", "daily_task", "achievement") or not rewards:
-        return
-    with _STATS_LOCK:
-        data = _load_stats_raw()
-        uid_key, acc = _ensure_today_account(data, uid or (data.get("last_account") or {}).get("uid"), nn=nn)
-        if uid_key != "default":
-            data["last_account"] = {"uid": uid_key, "nn": acc.get("nn") or uid_key}
-        rbs = acc.setdefault("rewards_by_source", {"battle": {}, "daily_task": {}, "achievement": {}})
-        _merge_rewards(rbs.setdefault(source, {}), rewards)
-        _save_stats_raw(data)
-    _notify_stats_changed()
+from storage import (  # noqa: F401
+    CONFIG_FILE, STATS_FILE, AVATAR_DIR,
+    DEFAULT_RID, DEFAULT_GLOBAL_STRATEGY, DEFAULT_SKILL_STRATEGY, DEFAULT_HERO_STRATEGY,
+    DEFAULT_COMBAT_MODE, DEFAULT_AUTO_CLAIM_DAILY, DEFAULT_AUTO_CLAIM_WEEK_ACH,
+    DEFAULT_AUTO_CLAIM_PERM_ACH, DEFAULT_AUTO_CLAIM_ACH, DEFAULT_ROUND_MODE,
+    DEFAULT_CUSTOM_ROUNDS, DEFAULT_GAP_MIN, DEFAULT_GAP_MAX, DEFAULT_PLAY_MIN,
+    DEFAULT_PLAY_MAX, DEFAULT_REST_MIN, DEFAULT_REST_MAX, DEFAULT_THEME_MODE,
+    _STATS_LOCK, REWARD_NAME_ALIASES, _norm_reward_num, normalize_reward_name,
+    _today_str, _load_stats_raw, _save_stats_raw,
+    _ensure_today_account, _merge_rewards, format_rewards,
+    load_config, save_config,
+    get_saved_rid, save_rid,
+    get_saved_skill_strategy, save_skill_strategy,
+    get_saved_global_strategy, save_global_strategy,
+    get_saved_hero_strategy, save_hero_strategy,
+    get_saved_combat_mode, save_combat_mode,
+    get_saved_auto_claim_daily, save_auto_claim_daily,
+    get_saved_auto_claim_week_ach, save_auto_claim_week_ach,
+    get_saved_auto_claim_perm_ach, save_auto_claim_perm_ach,
+    get_saved_auto_claim_ach, save_auto_claim_ach,
+    get_saved_gap, save_gap, _get_saved_range, _save_range,
+    get_saved_play_duration, save_play_duration,
+    get_saved_rest_duration, save_rest_duration,
+    get_saved_round_mode, save_round_mode,
+    get_saved_custom_rounds, save_custom_rounds,
+    get_saved_theme_mode, save_theme_mode,
+    get_avatar_path, fetch_and_save_avatar,
+    add_stats_sink, _notify_stats_changed, set_current_account,
+    _build_stats_view, get_current_account_stats,
+    get_available_stats_dates, get_account_stats_by_date,
+    record_battle_stats, record_source_rewards,
+)
 
 
 def verify_room(rid, timeout=8):
@@ -1860,14 +1250,19 @@ def log_summary(*a):
             pass
 
 
-class MagicKnightBot:
+from strategy import StrategyMixin, set_loggers as _set_strategy_loggers
+_set_strategy_loggers(log, log_summary)
+
+
+class MagicKnightBot(StrategyMixin):
     def __init__(self, rid=84452, rounds=0, headless=False, no_move=False, god=False,
                  gap_min=DEFAULT_GAP_MIN, gap_max=DEFAULT_GAP_MAX,
                  play_min=DEFAULT_PLAY_MIN, play_max=DEFAULT_PLAY_MAX,
                  rest_min=DEFAULT_REST_MIN, rest_max=DEFAULT_REST_MAX,
                  limit_dmg=False, skill_strategy="default",
-                 hero_strategy="default",
-                 auto_claim_daily=True, auto_claim_ach=True, round_mode=None):
+                 hero_strategy="default", global_strategy=None,
+                 auto_claim_daily=True, auto_claim_ach=True,
+                 auto_claim_week_ach=None, auto_claim_perm_ach=None, round_mode=None):
         self.rid = int(rid)
         self.panel_url = ("https://www.douyu.com/pages/vibe-lab-act202608-game/home"
                           "?rid=%d&isAnchorSide=0" % self.rid)
@@ -1886,16 +1281,30 @@ class MagicKnightBot:
         self.no_move = no_move
         self.god = god
         self.limit_dmg = limit_dmg      # 限伤模式：伤害固定 5%~10% 总血量，<20% 回满
-        self.skill_strategy = skill_strategy if skill_strategy in ("default", "weekly_achievement") else "default"
+        self.global_strategy = global_strategy if global_strategy in ("default", "weekly_perm_optimal", "custom") else None
+        if self.global_strategy == "weekly_perm_optimal":
+            skill_strategy = "weekly_perm_optimal"
+            hero_strategy = "achievement_priority"
+        elif self.global_strategy == "default":
+            skill_strategy = "default"
+            hero_strategy = "default"
+        self.skill_strategy = skill_strategy if skill_strategy in ("default", "weekly_achievement", "weekly_perm_optimal") else "default"
         self.active_skill_strategy = self.skill_strategy
         self.hero_strategy = hero_strategy if hero_strategy in ("default", "achievement_priority") else "default"
         self.current_hid = None
         self.current_hcid = None
         self.auto_claim_daily = bool(auto_claim_daily)
-        self.auto_claim_ach = bool(auto_claim_ach)
+        self.auto_claim_week_ach = bool(auto_claim_ach) if auto_claim_week_ach is None else bool(auto_claim_week_ach)
+        self.auto_claim_perm_ach = False if auto_claim_perm_ach is None else bool(auto_claim_perm_ach)
+        self.auto_claim_ach = bool(self.auto_claim_week_ach or self.auto_claim_perm_ach)
         self._manual_claim_pending = False
         self._manual_claim_ach_pending = False
         self.weekly_skill_counts = {}   # {技能名: 本周累计达成次数}
+        self.perm_skill_counts = {}     # {技能名: 永久累计达成次数}
+        self.deferred_innate_skills = set()
+        self._claim_lock = threading.Lock()
+        self._cached_week_key = self._current_week_key()
+        self._ach_fetch_fail_streak = 0
         self.gap_min = max(0.0, float(gap_min if gap_min is not None else DEFAULT_GAP_MIN))   # 局间随机间隔下限（分钟）
         self.gap_max = max(0.0, float(gap_max if gap_max is not None else DEFAULT_GAP_MAX))   # 上限（分钟）；<=0 表示立即开下一把
         if self.gap_min > self.gap_max and self.gap_max > 0:
@@ -1997,22 +1406,23 @@ class MagicKnightBot:
                  ("约 %d 分 %02d 秒" % (int(wait_s // 60), int(wait_s % 60)))
         log("随机间隔 %g~%g 分钟 -> 本局等待 %s 后开下一把" % (lo, hi, pretty))
         nxt = time.time() + wait_s
-        last_log = time.time()
-        while True:
-            left = nxt - time.time()
-            if left <= 0:
-                break
-            if self._stop or self._stop_after_round:
-                log("等待期间收到停止信号，退出")
-                return
-            if self._should_rest():
-                log("局间等待期间达到连续对局时长阈值，提前结束等待并进入休息")
-                return
-            time.sleep(min(1.0, left))
-            if time.time() - last_log >= 30:
-                last_log = time.time()
-                left = int(max(0, nxt - time.time()))
-                log("  距下一把还有 %d 分 %02d 秒" % (left // 60, left % 60))
+        try:
+            while True:
+                left = nxt - time.time()
+                if left <= 0:
+                    break
+                if self._stop or self._stop_after_round:
+                    log("等待期间收到停止信号，退出")
+                    return
+                if self._should_rest():
+                    log("局间等待期间达到连续对局时长阈值，提前结束等待并进入休息")
+                    return
+                sec_left = max(0, int(round(left)))
+                mm, ss = divmod(sec_left, 60)
+                emit_status("局间等待 · 剩余 %d 分 %02d 秒" % (mm, ss))
+                time.sleep(min(1.0, left))
+        finally:
+            emit_status("")
         if self._stop or self._stop_after_round:
             return
         log("等待结束，开始下一把")
@@ -2287,6 +1697,10 @@ class MagicKnightBot:
 
     def claim_daily_tasks(self, timeout=15, manual=False):
         """前置检测 + 自动/手动共用：优先静默接口领取所有已完成免费任务奖励，失败时回退弹窗点击"""
+        with self._claim_lock:
+            return self._claim_daily_tasks_impl(timeout=timeout, manual=manual)
+
+    def _claim_daily_tasks_impl(self, timeout=15, manual=False):
         pg = self.page
         deadline = time.time() + max(5, float(timeout))
         if not self._has_claimable_daily_rewards():
@@ -2409,43 +1823,48 @@ class MagicKnightBot:
         return total, prog, claimable
 
     def _fetch_achievement_lists(self):
-        """在首页静默查询周成就与永久成就接口，不跳转成就页。返回 (week_list, perm_list) 或 (None, None)。"""
+        """在首页静默查询周成就与永久成就接口，不跳转成就页。支持部分接口容错，返回 (week_list|None, perm_list|None)。"""
         if not self.uid:
             return None, None
         try:
             res = self.page.evaluate("""async ({uid, rid}) => {
-              try {
-                const [rw, rp] = await Promise.all([
-                  fetch(`/japi/revenuenc/web/acthero/collect/userListWeek?uid=${uid}&rid=${rid}`, {credentials: 'include'}),
-                  fetch(`/japi/revenuenc/web/acthero/collect/userList?uid=${uid}&rid=${rid}`, {credentials: 'include'}),
-                ]);
-                const [jw, jp] = await Promise.all([rw.json(), rp.json()]);
-                if ((jw && jw.error === 0) && (jp && jp.error === 0)) {
-                  return {
-                    ok: true,
-                    week: ((jw.data || {}).list) || [],
-                    perm: ((jp.data || {}).list) || [],
-                  };
+              const safeJson = async (url) => {
+                try {
+                  const r = await fetch(url, {credentials: 'include'});
+                  return await r.json();
+                } catch (e) {
+                  return null;
                 }
-                return {ok: false};
-              } catch (e) {
-                return {ok: false};
+              };
+              const [jw, jp] = await Promise.all([
+                safeJson(`/japi/revenuenc/web/acthero/collect/userListWeek?uid=${uid}&rid=${rid}`),
+                safeJson(`/japi/revenuenc/web/acthero/collect/userList?uid=${uid}&rid=${rid}`),
+              ]);
+              const wOk = !!(jw && jw.error === 0);
+              const pOk = !!(jp && jp.error === 0);
+              if (wOk || pOk) {
+                return {
+                  ok: true,
+                  week: wOk ? (((jw.data || {}).list) || []) : null,
+                  perm: pOk ? (((jp.data || {}).list) || []) : null,
+                };
               }
+              return {ok: false};
             }""", {"uid": self.uid, "rid": self.rid})
             if res and res.get("ok"):
-                return res.get("week") or [], res.get("perm") or []
+                return res.get("week"), res.get("perm")
         except Exception:
             pass
         return None, None
 
     def _claim_achievements_silent(self, w_pre, p_pre, manual=False):
-        """在首页并发静默调用 userFetchAwardWeek / userFetchAward 领取所有可领成就，返回领取数量"""
+        """在首页串行静默调用 userFetchAwardWeek / userFetchAward 领取所有可领成就（带退避重试），返回领取数量"""
         ctn = self._get_ctn()
         if not self.uid or not ctn:
             return None
         tasks = []
-        for is_week, lst in ((True, w_pre), (False, p_pre)):
-            for item in (lst or []):
+        for is_week, lst in ((True, w_pre or []), (False, p_pre or [])):
+            for item in lst:
                 bt = int(item.get("bizType") or 0)
                 hs = 1 if bt in (311, 313) else (2 if bt in (312, 314) else 0)
                 aid = int(item.get("id") or 0)
@@ -2473,21 +1892,27 @@ class MagicKnightBot:
                     ? '/japi/revenuenc/web/acthero/collect/userFetchAwardWeek'
                     : '/japi/revenuenc/web/acthero/collect/userFetchAward';
                   const body = `ctn=${encodeURIComponent(ctn)}&rid=${rid}&uid=${uid}&hs=${t.hs}&id=${t.id}&step=${t.step}`;
-                  const r = await fetch(url, {
-                    method: 'POST',
-                    credentials: 'include',
-                    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                    body,
-                  });
-                  const j = await r.json();
-                  if (j && j.error === 0) {
-                    claimed += 1;
-                    const lst = Array.isArray(j.data) ? j.data : ((j.data && j.data.list) || []);
-                    for (const aw of lst) {
-                      const nm = String(aw.awardName || '').trim();
-                      const num = Math.round(Number(aw.awardNumShow || aw.awardNum || 0));
-                      if (nm && num > 0) rewards[nm] = (rewards[nm] || 0) + num;
-                    }
+                  for (let attempt = 0; attempt < 3; attempt++) {
+                    if (attempt > 0) await new Promise(rs => setTimeout(rs, attempt === 1 ? 150 : 400));
+                    try {
+                      const r = await fetch(url, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                        body,
+                      });
+                      const j = await r.json();
+                      if (j && j.error === 0) {
+                        claimed += 1;
+                        const lst = Array.isArray(j.data) ? j.data : ((j.data && j.data.list) || []);
+                        for (const aw of lst) {
+                          const nm = String(aw.awardName || '').trim();
+                          const num = Math.round(Number(aw.awardNumShow || aw.awardNum || 0));
+                          if (nm && num > 0) rewards[nm] = (rewards[nm] || 0) + num;
+                        }
+                        break;
+                      }
+                    } catch (err) {}
                   }
                 }
                 return {ok: true, claimed, rewards};
@@ -2513,22 +1938,48 @@ class MagicKnightBot:
             pass
         return None
 
-    def claim_achievements(self, claim=True, manual=False):
-        """获取图鉴（成就墙：周成就 + 永久成就）进度信息，并在 claim=True 时优先静默接口领取"""
+    def claim_achievements(self, claim=True, manual=False, claim_week=None, claim_perm=None):
+        """获取图鉴（成就墙：周成就 + 永久成就）进度信息，并按 claim_week / claim_perm 优先静默接口领取"""
+        with self._claim_lock:
+            return self._claim_achievements_impl(
+                claim=claim, manual=manual, claim_week=claim_week, claim_perm=claim_perm
+            )
+
+    def _claim_achievements_impl(self, claim=True, manual=False, claim_week=None, claim_perm=None):
+        if claim is False and claim_week is None and claim_perm is None:
+            do_week, do_perm = False, False
+        elif claim_week is not None or claim_perm is not None:
+            do_week = bool(claim_week) if claim_week is not None else bool(claim)
+            do_perm = bool(claim_perm) if claim_perm is not None else bool(claim)
+        else:
+            do_week = bool(claim)
+            do_perm = bool(claim)
+        any_claim = bool(do_week or do_perm)
         pg = self.page
         w_pre, p_pre = self._fetch_achievement_lists()
-        if w_pre is not None and p_pre is not None:
+        if w_pre is not None or p_pre is not None:
+            self._ach_fetch_fail_streak = 0
             wt, wp, wc = self._summarize_ach_list(w_pre)
             pt, pp, pc = self._summarize_ach_list(p_pre)
-            need_skill_map = (self.skill_strategy == "weekly_achievement" and not self.weekly_skill_counts)
-            if (not claim or (wc == 0 and pc == 0)) and not need_skill_map:
+            wc_eff = wc if do_week else 0
+            pc_eff = pc if do_perm else 0
+            need_skill_map = (
+                (self.skill_strategy == "weekly_achievement" and not self.weekly_skill_counts)
+                or (self.skill_strategy == "weekly_perm_optimal"
+                    and (not self.weekly_skill_counts or (p_pre is not None and not self.perm_skill_counts)))
+            )
+            if (not any_claim or (wc_eff == 0 and pc_eff == 0)) and not need_skill_map:
                 log("成就检查(静默): 周成就 %d项(有进度%d/可领%d), 永久成就 %d项(有进度%d/可领%d), 无需跳转"
                     % (wt, wp, wc, pt, pp, pc))
-                if self.skill_strategy == "weekly_achievement" and self.weekly_skill_counts:
-                    self.active_skill_strategy = "weekly_achievement"
+                if self.skill_strategy in ("weekly_achievement", "weekly_perm_optimal") and self.weekly_skill_counts:
+                    self.active_skill_strategy = self.skill_strategy
                 return 0
-            if claim and (wc > 0 or pc > 0) and not need_skill_map:
-                silent_cnt = self._claim_achievements_silent(w_pre, p_pre, manual=manual)
+            if any_claim and (wc_eff > 0 or pc_eff > 0) and not need_skill_map:
+                silent_cnt = self._claim_achievements_silent(
+                    w_pre if do_week else None,
+                    p_pre if do_perm else None,
+                    manual=manual,
+                )
                 if silent_cnt is not None:
                     return silent_cnt
 
@@ -2699,30 +2150,34 @@ class MagicKnightBot:
                     finally:
                         close_ach_modal()
 
+            def _scrape_skill_dom():
+                smap = {}
+                for _ in range(10):
+                    cards_dom = pg.evaluate("""() => {
+                      const res = [];
+                      for (const b of document.querySelectorAll('button')) {
+                        const t = (b.innerText || '').replace(/\\s+/g, ' ').trim();
+                        const m = t.match(/^(.+?)技能\\((\\d+)\\/(\\d+)\\)$/);
+                        if (m) res.push({name: m[1].trim(), cur: parseInt(m[2], 10)});
+                      }
+                      return res;
+                    }""")
+                    if cards_dom:
+                        for c in cards_dom:
+                            smap[c["name"]] = c["cur"]
+                        break
+                    time.sleep(0.4)
+                for a, b in (("立场", "力场"), ("回旋镖", "胡萝卜")):
+                    if a in smap and b not in smap:
+                        smap[b] = smap[a]
+                    elif b in smap and a not in smap:
+                        smap[a] = smap[b]
+                return smap
+
             # 解析周成就页面 DOM 技能进度：{技能名: 本周累计次数}
-            skill_map = {}
-            for _ in range(10):
-                cards_dom = pg.evaluate("""() => {
-                  const res = [];
-                  for (const b of document.querySelectorAll('button')) {
-                    const t = (b.innerText || '').replace(/\\s+/g, ' ').trim();
-                    const m = t.match(/^(.+?)技能\\((\\d+)\\/(\\d+)\\)$/);
-                    if (m) res.push({name: m[1].trim(), cur: parseInt(m[2], 10)});
-                  }
-                  return res;
-                }""")
-                if cards_dom:
-                    for c in cards_dom:
-                        skill_map[c["name"]] = c["cur"]
-                    break
-                time.sleep(0.5)
+            skill_map = _scrape_skill_dom()
             if skill_map:
                 self.weekly_skill_counts = skill_map
-                for a, b in (("立场", "力场"), ("回旋镖", "胡萝卜")):
-                    if a in skill_map and b not in skill_map:
-                        self.weekly_skill_counts[b] = skill_map[a]
-                    elif b in skill_map and a not in skill_map:
-                        self.weekly_skill_counts[a] = skill_map[b]
 
             w_lst = week_data[-1] if week_data else []
             wt, wp, wc = summarize(w_lst)
@@ -2731,20 +2186,26 @@ class MagicKnightBot:
                 wp = sum(1 for v in skill_map.values() if v > 0)
             has_wk_dom = pg.evaluate(
                 "() => !!document.querySelector('button[data-lighted=\"true\"]:not([data-received=\"true\"])')")
-            if claim and (has_wk_dom or wc > 0 or (not week_data and wp > 0)):
+            if do_week and (has_wk_dom or wc > 0 or (not week_data and wp > 0)):
                 claim_current_tab("周成就", w_lst)
 
-            if claim and not self._stop and not pg.is_closed():
+            need_perm_dom = (self.skill_strategy == "weekly_perm_optimal" and not self.perm_skill_counts)
+            if (do_perm or need_perm_dom) and not self._stop and not pg.is_closed():
                 perm_tab = pg.locator("text=永久成就").first
                 if perm_tab.count():
                     perm_tab.click(timeout=5000)
-                    time.sleep(2.0)
+                    time.sleep(1.5)
+                if need_perm_dom:
+                    ps_map = _scrape_skill_dom()
+                    if ps_map:
+                        self.perm_skill_counts = ps_map
                 p_lst = perm_data[-1] if perm_data else []
                 pt, pp, pc = summarize(p_lst)
-                has_pm_dom = pg.evaluate(
-                    "() => !!document.querySelector('button[data-lighted=\"true\"]:not([data-received=\"true\"])')")
-                if has_pm_dom or pc > 0 or (not perm_data and pp > 0):
-                    claim_current_tab("永久成就", p_lst)
+                if do_perm:
+                    has_pm_dom = pg.evaluate(
+                        "() => !!document.querySelector('button[data-lighted=\"true\"]:not([data-received=\"true\"])')")
+                    if has_pm_dom or pc > 0 or (not perm_data and pp > 0):
+                        claim_current_tab("永久成就", p_lst)
             else:
                 pt, pp, pc = 0, 0, 0
 
@@ -2753,18 +2214,23 @@ class MagicKnightBot:
             if claimed_cnt > 0:
                 rew_txt = format_rewards(total_ach_rewards) if total_ach_rewards else ("共 %d 项" % claimed_cnt)
                 log_summary("%s领取成就奖励：%s" % ("手动" if manual else "自动", rew_txt))
-            if self.skill_strategy == "weekly_achievement":
+            if self.skill_strategy in ("weekly_achievement", "weekly_perm_optimal"):
                 if self.weekly_skill_counts:
-                    self.active_skill_strategy = "weekly_achievement"
+                    self.active_skill_strategy = self.skill_strategy
                     under30 = sorted((k, v) for k, v in self.weekly_skill_counts.items() if v < 30)
-                    log("周成就策略就绪：未满30次技能 %d 个（%s）"
-                        % (len(under30), ", ".join("%s:%d" % (k, v) for k, v in under30[:8])))
+                    if self.skill_strategy == "weekly_perm_optimal" and p_lst is not None:
+                        under200 = sum(1 for v in self.perm_skill_counts.values() if v < 200)
+                        log("成就双修策略就绪：周未满30技能 %d 个，永久未满200技能 %d 个"
+                            % (len(under30), under200))
+                    else:
+                        log("周成就策略就绪：未满30次技能 %d 个（%s）"
+                            % (len(under30), ", ".join("%s:%d" % (k, v) for k, v in under30[:8])))
                 else:
                     self.active_skill_strategy = "default"
                     log("!! [警告] 周成就进度抓取失败，已安全降级为「默认策略」")
         except Exception as e:
             log_exc("成就检查异常", e)
-            if self.skill_strategy == "weekly_achievement" and not self.weekly_skill_counts:
+            if self.skill_strategy in ("weekly_achievement", "weekly_perm_optimal") and not self.weekly_skill_counts:
                 self.active_skill_strategy = "default"
                 log("!! [警告] 周成就抓取异常，已安全降级为「默认策略」")
         finally:
@@ -2931,144 +2397,6 @@ class MagicKnightBot:
     #   6 级几乎是质变：闪电/炸弹/胡萝卜 num 5→10、激光 num 3→6+scale5、
     #   陨石 cd→0+num5、龙卷风 num 1→5、魔法球 cd→0.1、飞镖/寒冰箭 pierce 无限…
     #   所以「能把技能顶到 6 级的卡」永远是最优解（用户 2026-09-09 指定）。
-    SKILL_TIER = {
-        "闪电": 95, "炸弹": 95, "胡萝卜": 95, "回旋镖": 95, "激光": 95, "陨石": 95,
-        "龙卷风": 92, "魔法球": 92, "飞镖": 92, "寒冰箭": 90,
-        "火球": 86, "剑": 86, "月光斩": 86, "毒液": 84, "立场": 84, "力场": 84,
-        "反射粒子": 84, "宝石": 82,
-    }
-    ULTIMATE_TO_BASE = {
-        "烈焰狂鲨": "火球",
-        "毁灭流星": "陨石",
-        "震天爆弹": "炸弹",
-        "银月裂空": "月光斩",
-        "水晶射线": "激光",
-        "手里剑": "飞镖",
-        "九天奔雷": "闪电",
-        "极致璀璨": "反射粒子",
-        "六脉神剑": "剑",
-        "金胡萝卜": "胡萝卜",
-        "绝对冰破": "寒冰箭",
-        "剧毒腐蚀": "毒液",
-        "无尽": "立场",
-        "元气弹": "魔法球",
-    }
-    # 升级类型加成（同一技能内比较用）
-    UPGRADE_BONUS = (
-        ("终极形态", 40),      # 满级后的终极进化，战力大幅提升
-        ("数量翻倍", 30), ("增加数量", 26), ("数量提升", 26), ("数量", 22),
-        ("冷却降低", 18), ("冷却小幅降低", 10),
-        ("伤害提升", 16), ("伤害大幅提升", 22),
-        ("穿透", 14), ("区域扩大", 12), ("范围扩大", 12),
-        ("长度升级", 14), ("格挡子弹", 10), ("环绕", 10),
-    )
-    PASSIVE_ATK = "攻击力"
-    PASSIVE_HP = ("生命值上限",)
-    PASSIVE_KEYWORDS = ("攻击力", "生命值上限", "移动速度", "移速", "经验拾取范围", "拾取范围", "速度提升")
-    SKILL_BLACKLIST = ("经验拾取范围", "拾取范围", "移动速度", "移速", "速度提升")
-
-    @staticmethod
-    def match_skill_name(text):
-        """卡片文本 -> 技能中文名（支持基础技能名与终极形态映射）"""
-        best = None
-        for name in MagicKnightBot.SKILL_TIER:
-            if text.startswith(name) and (best is None or len(name) > len(best)):
-                best = name
-        if best is not None:
-            return "胡萝卜" if best == "回旋镖" else best
-        best_ult = None
-        for ult_name, base_name in MagicKnightBot.ULTIMATE_TO_BASE.items():
-            if text.startswith(ult_name) and (best_ult is None or len(ult_name) > len(best_ult)):
-                best_ult = base_name
-        return best_ult
-
-    @classmethod
-    def is_passive_card(cls, text):
-        return cls.match_skill_name(text) is None and any(k in text for k in cls.PASSIVE_KEYWORDS)
-
-    def score_card_default(self, text, level, is_new, n_active, n_passive, max_flag):
-        """
-        默认选卡策略（v3）：
-        1) MAX 卡（选后技能直接到 6 级）= 无条件最高优先，立刻选
-        2) 已满级(6)的技能卡 = 纯浪费，永不选
-        3) 新技能：主动槽 5 个满后无效 -> 降权；否则按技能强度给分
-        4) 已有技能：等级越高越值得继续推（集中资源顶满，收益远大于平均升级）
-        5) 被动(攻击力/生命/移速/拾取范围)：最多 2 个槽，只留攻击力
-        """
-        name = self.match_skill_name(text)
-        # 被动技能（属性卡）
-        if name is None and any(k in text for k in ("攻击力", "生命值上限", "移速", "拾取范围")):
-            if any(w in text for w in self.SKILL_BLACKLIST):
-                return -100
-            if n_passive >= MAX_PASSIVE_NUM:
-                return -800
-            if self.PASSIVE_ATK in text:
-                return 60
-            if any(w in text for w in self.PASSIVE_HP):
-                return 8
-            return -50
-        if any(w in text for w in self.SKILL_BLACKLIST):
-            return -100
-        if level >= MAX_SKILL_LEVEL and not max_flag:
-            return -900                    # 已满级(6)，选了没收益
-        if max_flag:
-            return 100000 + self.SKILL_TIER.get(name, 70)   # 出现就立刻选（用户指定）
-        s = self.SKILL_TIER.get(name, 70)
-        if level == MAX_SKILL_LEVEL - 1:
-            return 10000 + s               # 服务器等级 5->6（即 MAX）亦最优先
-        if is_new:
-            if n_active >= MAX_ACTIVE_NUM:
-                return -800                   # 主动槽已满，新技能无处安放
-            s += 25
-        else:
-            s = s * 0.55 + level * 14         # 等级越高越优先继续推
-        for kw, sc in self.UPGRADE_BONUS:
-            if kw in text:
-                s += sc
-                break
-        return s
-
-    def score_card(self, text, level, is_new, n_active, n_passive, max_flag):
-        """技能选卡策略分发：default（默认） / weekly_achievement（周成就图鉴优先）"""
-        base = self.score_card_default(text, level, is_new, n_active, n_passive, max_flag)
-        if self.active_skill_strategy != "weekly_achievement" or not self.weekly_skill_counts:
-            return base
-
-        name = self.match_skill_name(text)
-        is_ult = ("终极形态" in text) or bool(max_flag)
-        # 满级废卡或主动槽已满的新主动技能，直接拦截避免浪费卡槽
-        if level >= MAX_SKILL_LEVEL and not is_ult:
-            return -900
-        if name is not None and is_new and n_active >= MAX_ACTIVE_NUM:
-            return -800
-
-        # 规则 3：被动技能后置（加攻击/生命/移速/拾取范围等统一放在最后面）
-        if self.is_passive_card(text):
-            if n_passive >= MAX_PASSIVE_NUM:
-                return -800
-            if self.PASSIVE_ATK in text:
-                return 60
-            if any(w in text for w in self.PASSIVE_HP):
-                return 30
-            return 10
-
-        # 规则 4：未知技能（不在已知主动/被动列表）不要优先选，得分低于已知有效主动技能
-        if name is None:
-            if is_new and n_active >= MAX_ACTIVE_NUM:
-                return -800
-            return 400
-
-        # 规则 1 & 2：已知主动技能 —— 周图鉴未完成优先，且同梯队内快满级（等级越高/终极形态）越优先
-        cnt = self.weekly_skill_counts.get(name)
-        is_incomplete = (cnt is not None and cnt < 30)
-        tier_base = 200000 if is_incomplete else 10000
-        if is_ult or level >= MAX_SKILL_LEVEL - 1:
-            near_max_bonus = 60000
-        else:
-            near_max_bonus = max(0, level) * 8000
-        gap_bonus = (30 - cnt) * 100 if is_incomplete else 0
-        return tier_base + near_max_bonus + gap_bonus + max(0, base * 0.2)
-
     def _get_skill_archive_entry(self, key, skill_type=None):
         """获取或初始化局内技能档案条目，确保字段完整避免 KeyError"""
         if not hasattr(self, "_skill_archive") or self._skill_archive is None:
@@ -3465,6 +2793,8 @@ class MagicKnightBot:
                 log("注入 bot 失败:", e)
         t0 = time.time()
         last_dump = 0
+        last_hud_ts = 0.0
+        last_log_ts = 0.0
         last_progress = time.time()
         last_timer = None
         end_reason = "timeout"
@@ -3566,7 +2896,8 @@ class MagicKnightBot:
             else:
                 last_progress = now
                 last_timer = timer
-            if int(now) % 30 == 0:
+            if now - last_hud_ts >= 1.0:
+                last_hud_ts = now
                 hud = st.get("hud") or {}
                 try:
                     if hud.get("kills"):
@@ -3577,6 +2908,16 @@ class MagicKnightBot:
                                                  int(str(hud["gold"]).replace(",", "")))
                 except Exception:
                     pass
+                emit_status("__HUD__|%s|%s|%s|%s|%s" % (
+                    hud.get("timer") or "-",
+                    hud.get("kills") if hud.get("kills") is not None else 0,
+                    hud.get("gold") if hud.get("gold") is not None else 0,
+                    st.get("hp") if st.get("hp") is not None else "-",
+                    bool(st.get("inv")),
+                ))
+            if now - last_log_ts >= 30.0:
+                last_log_ts = now
+                hud = st.get("hud") or {}
                 log("  局内 分钟=%s 击杀=%s 骑士币=%s 敌人=%s 最近=%s Boss=%s(%s) 箱=%s 稀有=%s 距=%s 血=%s 无敌=%s 限伤=%s 弹窗=%s" %
                     (hud.get("timer"), hud.get("kills"), hud.get("gold"),
                      st.get("enemies"), st.get("nearest"),
@@ -3694,6 +3035,7 @@ class MagicKnightBot:
         )
         rew_txt = format_rewards(settle_rewards) if settle_rewards else "无掉落"
         log_summary("第 %d 局对局结束（%s），获得奖励：%s" % (idx, "胜" if is_victory else "结束", rew_txt))
+        self._apply_round_skill_increments()
 
     # ---------- 主循环 ----------
     def _fetch_hero_list(self):
@@ -3721,20 +3063,29 @@ class MagicKnightBot:
               }
             }""", {"rid": int(self.rid), "hcid": hcid})
             if res and res.get("ok"):
-                return int(res.get("mainHid") or 0), res.get("unlocked") or []
+                main_hid = int(res.get("mainHid") or 0)
+                unlocked = res.get("unlocked") or []
+                if main_hid:
+                    self.current_hid = main_hid
+                    for h in unlocked:
+                        if h.get("hid") == main_hid and h.get("hcid"):
+                            self.current_hcid = int(h["hcid"])
+                            break
+                return main_hid, unlocked
         except Exception:
             pass
         return None, []
 
     def _switch_main_hero(self, hid):
         """在首页静默切换出战英雄，返回 True/False。"""
+        ctn = self._get_ctn()
+        if not ctn:
+            return False
         try:
-            res = self.page.evaluate("""async ({rid, hid}) => {
+            res = self.page.evaluate("""async ({rid, hid, ctn}) => {
               try {
-                const m = document.cookie.match(/(?:^|;\\s*)acf_ccn=([^;]+)/);
-                const ctn = m ? decodeURIComponent(m[1]) : '';
                 const body = new URLSearchParams({
-                  ctn, activityId: '0', rid: String(rid), hid: String(hid),
+                  ctn: String(ctn), activityId: '0', rid: String(rid), hid: String(hid),
                 });
                 const r = await fetch('/japi/revenuenc/web/acthero/hero/switchMain', {
                   method: 'POST',
@@ -3747,51 +3098,12 @@ class MagicKnightBot:
               } catch (e) {
                 return false;
               }
-            }""", {"rid": int(self.rid), "hid": int(hid)})
+            }""", {"rid": int(self.rid), "hid": int(hid), "ctn": ctn})
             if res:
                 self.current_hid = int(hid)
                 return True
         except Exception:
             pass
-        return False
-
-    def ensure_hero_for_weekly_achievement(self):
-        """英雄策略「成就优先」：优先静默切换到每周成就尚未完成的已解锁英雄。"""
-        if self.hero_strategy != "achievement_priority":
-            return False
-        w_lst, _ = self._fetch_achievement_lists()
-        main_hid, unlocked = self._fetch_hero_list()
-        if w_lst is None or not unlocked:
-            return False
-        hero_prog = {}
-        for it in w_lst:
-            if int(it.get("bizType") or 0) == 311:
-                hcid = int(it.get("id") or 0)
-                dets = it.get("detail") or []
-                cur = max((int(d.get("cur") or 0) for d in dets), default=0)
-                target = max((int(d.get("curMax") or 0) for d in dets), default=0) or 30
-                hero_prog[hcid] = (cur, target)
-        unfinished = []
-        for h in unlocked:
-            cur, target = hero_prog.get(h["hcid"], (0, 30))
-            if cur < target:
-                unfinished.append((cur, target, h))
-        if not unfinished:
-            log("英雄成就策略：所有已解锁英雄本周成就均已完成，保持当前出战英雄")
-            return False
-        unfinished.sort(key=lambda x: (0 if x[0] > 0 else 1, x[1] - x[0], -x[2]["level"], x[2]["hcid"]))
-        cur, target, best = unfinished[0]
-        if main_hid and best["hid"] == main_hid:
-            log("英雄成就策略：当前出战英雄 hcid=%d 本周成就 %d/%d（未完成），无需切换"
-                % (best["hcid"], cur, target))
-            return False
-        if self._switch_main_hero(best["hid"]):
-            self.current_hcid = best["hcid"]
-            log("英雄切换[成就优先]: 切换至 hcid=%d (Lv.%d, 本周成就 %d/%d)"
-                % (best["hcid"], best["level"], cur, target))
-            log_summary("成就优先切换英雄：hcid=%d（本周 %d/%d）" % (best["hcid"], cur, target))
-            self.open_panel()
-            return True
         return False
 
     def run(self):
@@ -3801,8 +3113,11 @@ class MagicKnightBot:
             self.dismiss_notice()
             if self.auto_claim_daily:
                 self.claim_daily_tasks()
-            if self.auto_claim_ach or self.skill_strategy == "weekly_achievement":
-                self.claim_achievements(claim=self.auto_claim_ach)
+            if self.auto_claim_week_ach or self.auto_claim_perm_ach or self.skill_strategy in ("weekly_achievement", "weekly_perm_optimal"):
+                self.claim_achievements(
+                    claim_week=self.auto_claim_week_ach,
+                    claim_perm=self.auto_claim_perm_ach,
+                )
             self._reset_play_cycle()
             idx = 0
             fail = 0
@@ -3829,7 +3144,16 @@ class MagicKnightBot:
                     self.sh("pay_modal_blocked")
                     break
                 self.dismiss_notice()      # 公告浮层会盖住「开始游戏」，开下一把前先清掉
-                if self.hero_strategy == "achievement_priority":
+                rolled_over = self._check_week_rollover()
+                if rolled_over or (
+                    self.skill_strategy in ("weekly_achievement", "weekly_perm_optimal")
+                    and not self.weekly_skill_counts
+                ):
+                    self.claim_achievements(
+                        claim_week=self.auto_claim_week_ach,
+                        claim_perm=self.auto_claim_perm_ach,
+                    )
+                if self.effective_hero_strategy == "achievement_priority":
                     self.ensure_hero_for_weekly_achievement()
                     self.dismiss_notice()
                 res = self.click_start()
@@ -3892,9 +3216,14 @@ class MagicKnightBot:
                 if self.auto_claim_daily or self._manual_claim_pending:
                     self._manual_claim_pending = False
                     self.claim_daily_tasks()
-                if self.auto_claim_ach or self._manual_claim_ach_pending:
+                if self.auto_claim_week_ach or self.auto_claim_perm_ach or self._manual_claim_ach_pending:
+                    is_manual_pending = bool(self._manual_claim_ach_pending)
                     self._manual_claim_ach_pending = False
-                    self.claim_achievements(claim=True)
+                    self.claim_achievements(
+                        claim=True if is_manual_pending else None,
+                        claim_week=True if is_manual_pending else self.auto_claim_week_ach,
+                        claim_perm=True if is_manual_pending else self.auto_claim_perm_ach,
+                    )
                 if self.rounds and idx >= self.rounds:
                     continue                 # 已是最后一局，不必等待
                 if self._stop:
@@ -4086,8 +3415,8 @@ if __name__ == "__main__":
     ap.add_argument("--god", action="store_true", help="无敌模式（setInvincible 常驻，真实免伤）")
     ap.add_argument("--limit-dmg", action="store_true",
                     help="限伤模式（每次受伤=总血量5%%~10%%，低于20%%立刻回满）")
-    ap.add_argument("--strategy", choices=["default", "weekly_achievement"], default="default",
-                    help="技能选择策略：default=默认策略，weekly_achievement=周成就优先")
+    ap.add_argument("--strategy", choices=["default", "weekly_achievement", "weekly_perm_optimal"], default="default",
+                    help="技能选择策略：default=默认，weekly_achievement=周成就优先，weekly_perm_optimal=成就双修(全托管)")
     ap.add_argument("--hero-strategy", choices=["default", "achievement_priority"], default="default",
                     help="英雄选择策略：default=默认不切换，achievement_priority=成就优先切换未完成周成就英雄")
     ap.add_argument("--auto-claim-daily", action="store_true", help="自动领取每日任务奖励")
