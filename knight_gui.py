@@ -37,7 +37,7 @@ from ui_widgets import (
     LIGHT_THEME, THEME,
     FONT_TITLE, FONT_CARD, FONT, FONT_B, FONT_SM, FONT_NUM, FONT_MONO,
     _HAS_PIL, Image, ImageDraw, ImageTk, ImageFont,
-    _enable_dpi_awareness, _get_dpi_scale, render_aa_image, _round_rect, _hex_to_rgba,
+    _enable_dpi_awareness, _get_dpi_scale, render_aa_image, _round_rect, _hex_to_rgba, _load_pil_font,
     RoundedButton, RoundedCheckbutton, RoundedScrollbar, RoundedSelect,
     SegmentedControl, RoundedCard, RoundedPill, DarkEntry, HelpTooltipIcon,
 )
