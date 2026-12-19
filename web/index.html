@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN"> <head> <meta charset="UTF-8" /> <meta name="viewport" content="width=device-width, initial-scale=1.0" /> <title>魔法骑士 · 自动挂机助手</title> <link rel="stylesheet" href="styles.css" />
+</head> <body> <div class="app-shell"> <header class="app-header"> <div class="header-left"> <img id="app-logo" class="app-logo" alt="Logo" /> <span class="app-title">魔法骑士</span> </div>
+<div class="header-right"> <div id="stamp-pill" class="stamp-pill hidden" title="点击调整印章控领阈值"> <div id="stamp-pill-main" class="stamp-pill-main">
+<img id="header-stamp-icon" class="stamp-ico-sm" alt="" /> <span class="stamp-label">印章</span> <span id="stamp-count" class="stamp-count mono">--</span>
+<span id="stamp-warn-badge" class="stamp-warn-badge hidden">已控领</span> </div> <span class="stamp-divider"></span> <button id="btn-refresh-stamp" class="stamp-refresh-btn" title="刷新印章余额">
+<svg class="svg-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M21 12a9 9 0 1 1-2.64-6.36" /> <polyline points="21 3 21 9 15 9" /> </svg> </button> </div> <button id="btn-open-settings" class="btn btn-secondary btn-header">
+<svg class="svg-ico ico-muted" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<circle cx="12" cy="12" r="3" />
+<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+</svg> <span>设置</span> </button> <div class="account-wrap"> <button id="btn-account" class="account-pill"> <div class="avatar-box"> <img id="account-avatar" class="avatar-img" alt="" />
+<span id="account-avatar-fallback" class="avatar-fallback">?</span> <span id="account-online-dot" class="online-dot hidden"></span> </div> <span id="account-name" class="account-name">未登录</span>
+<svg class="svg-ico ico-dim" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<polyline points="6 9 12 15 18 9" /> </svg> </button> <div id="account-menu" class="dropdown-menu hidden"> <button id="menu-login" class="dropdown-item">扫码登录 / 切换账号</button>
+<button id="menu-logout" class="dropdown-item dropdown-item-danger hidden">退出登录</button> </div> </div> </div> </header> <section class="card console-card"> <div class="console-grid">
+<div class="console-left"> <div class="console-row"> <span class="field-label">挂机局数</span> <div class="round-controls"> <select id="round-mode-select" class="select-ctrl">
+<option value="unlimited_free">耗尽体力</option> <option value="custom">指定局数</option> </select> <div id="custom-rounds-wrap" class="custom-rounds-wrap hidden">
+<input id="custom-rounds-input" class="input-ctrl input-num-sm mono" type="number" min="1" value="1" /> <span class="unit-label">局</span> </div> </div> </div>
+<div id="strategy-pills" class="strategy-pills" title="点击打开「战斗与策略」设置"></div> </div> <div class="console-divider"></div> <div class="console-right"> <div class="console-status-row">
+<div id="run-status-badge" class="status-badge badge-idle"> <span class="pulse-dot"></span> <span id="run-status-text">未运行</span> </div> <div class="elapsed-wrap">
+<span class="elapsed-label">已运行</span> <span id="elapsed-time" class="elapsed-value mono">00:00:00</span> </div> </div> <div id="console-actions" class="console-actions"> </div> </div> </div>
+<div id="rest-progress-track" class="rest-progress-track hidden"> <div id="rest-progress-fill" class="rest-progress-fill"></div> </div> </section> <section class="card rewards-card">
+<button id="btn-battle-history" class="btn-battle-pill" title="查看逐局战报与收益明细"> <span>今日对局</span> <span id="battle-count" class="battle-count mono">0</span> <span class="btn-battle-unit">场</span>
+<svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor"> <polygon points="1.5,1 6.5,4 1.5,7" /> </svg> </button> <div id="rewards-flow" class="rewards-flow">
+<span class="rewards-empty">今日暂无收益</span> </div> </section> <section class="card log-card"> <div class="log-toolbar"> <div id="hud-left" class="hud-left"> <span class="log-title">实时日志</span>
+<span id="log-summary-sub" class="log-sub">共 0 条</span> </div> <div class="log-tools-right"> <label class="checkbox-label"> <input type="checkbox" id="chk-auto-scroll" checked />
+<span>自动滚动</span> </label> <button id="btn-copy-summary" class="btn btn-chip">复制</button> <button id="btn-detail-logs" class="btn btn-chip btn-chip-blue"> <span>详细日志</span>
+<svg width="7" height="7" viewBox="0 0 8 8" fill="currentColor"> <polygon points="1.5,1 6.5,4 1.5,7" /> </svg> </button> <button id="btn-clear-summary" class="btn btn-chip btn-chip-muted">清空</button>
+</div> </div> <div id="summary-terminal" class="terminal summary-terminal"></div> </section> </div> <div id="settings-backdrop" class="modal-backdrop hidden">
+<div class="modal modal-settings" role="dialog" aria-modal="true"> <div class="modal-header"> <span class="modal-title">设置</span> <button id="btn-close-settings" class="modal-close-btn" title="关闭">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"> <line x1="18" y1="6" x2="6" y2="18" /> <line x1="6" y1="6" x2="18" y2="18" />
+</svg> </button> </div> <div class="settings-tab-wrap"> <div class="segmented-tabs" id="settings-tabs"> <button class="seg-tab active" data-tab="strategy">战斗与策略</button>
+<button class="seg-tab" data-tab="rhythm">节奏与领奖</button> <button class="seg-tab" data-tab="system">运行与系统</button> <button class="seg-tab" data-tab="logs">详细日志</button> </div> </div>
+<div class="settings-body-card"> <div id="tab-pane-strategy" class="tab-pane active"> <div class="form-grid-2"> <div class="form-field"> <div class="form-label-row">
+<label class="form-label" for="set-rid">直播间号</label> <span class="help-tip" data-tip="留空默认 84452；填入纯数字房间号保存后记住，开局前自动核验。">?</span> </div>
+<input id="set-rid" class="input-ctrl mono" type="text" placeholder="默认 84452" /> </div> <div class="form-field"> <div class="form-label-row"> <label class="form-label">战斗模式</label>
+<span class="help-tip" data-tip="• 限伤（推荐）：单次受伤 5%~10%，低于 20% 立即回满。&#10;• 无敌：全程免疫伤害。">?</span> </div> <div class="segmented-ctrl" id="set-combat-mode">
+<button type="button" class="seg-opt active" data-val="limit_dmg">限伤</button> <button type="button" class="seg-opt" data-val="god">无敌</button> </div> </div> <div class="form-field">
+<div class="form-label-row"> <label class="form-label" for="set-global-strategy">全局策略</label>
+<span class="help-tip" data-tip="• 默认：常规强度自动选卡，不切换英雄。&#10;• 成就双修：周成就 30 优先，满额后接力永久成就并自动切英雄。&#10;• 自定义：自由组合下方技能与英雄策略。">?</span> </div>
+<select id="set-global-strategy" class="select-ctrl"> <option value="default">默认</option> <option value="weekly_perm_optimal">成就双修</option> <option value="custom">自定义</option> </select>
+</div> <div class="form-field form-field-hint"> <div class="static-info-hint"> <span class="info-dot-i">i</span> <span>选「自定义」后可单独调整下方策略</span> </div> </div> <div class="form-field">
+<div class="form-label-row"> <label id="skill-strategy-label" class="form-label" for="set-skill-strategy">技能策略</label>
+<span class="help-tip" data-tip="• 默认：按强度评分自动选卡。&#10;• 周成就优先：优先未满 30 次技能，避让待出战英雄自带技能。&#10;• 周成就+永久接力：周成就 30 优先，满后接力永久 30→50→100→200。">?</span> </div>
+<div id="skill-select-wrap" class="locked-select-wrap"> <select id="set-skill-strategy" class="select-ctrl"> <option value="default">默认</option> <option value="weekly_achievement">周成就优先</option>
+<option value="weekly_perm_optimal">周成就+永久接力</option> </select> </div> </div> <div class="form-field"> <div class="form-label-row">
+<label id="hero-strategy-label" class="form-label" for="set-hero-strategy">英雄策略</label> <span class="help-tip" data-tip="• 不切换：保持当前出战英雄。&#10;• 成就优先：开局前自动切换至本周未满 30 次的已解锁英雄。">?</span>
+</div> <div id="hero-select-wrap" class="locked-select-wrap"> <select id="set-hero-strategy" class="select-ctrl"> <option value="default">不切换</option>
+<option value="achievement_priority">成就优先</option> </select> </div> </div> </div> <div class="rule-preview-card"> <div class="rule-preview-title"> <span class="blue-dot"></span> <span>生效规则</span>
+</div> <div id="rule-preview-text" class="rule-preview-text"></div> </div> </div> <div id="tab-pane-rhythm" class="tab-pane"> <div class="section-heading"> <span>对局节奏</span>
+<span class="help-tip" data-tip="• 对局间隔：每局结束后随机等待的分钟数。&#10;• 定时休息：连续对局达到随机上限后触发一次休息，主页可一键跳过。">?</span> </div> <div class="rhythm-rows"> <div class="rhythm-row">
+<label class="checkbox-label rhythm-chk"> <input type="checkbox" id="set-gap-enabled" /> <span>对局间隔</span> </label>
+<div id="gap-inputs-wrap" class="rhythm-inputs"> <input id="set-gap-min" class="input-ctrl input-num-md mono" type="number" step="0.5" min="0.5" /> <span class="tilde">~</span>
+<input id="set-gap-max" class="input-ctrl input-num-md mono" type="number" step="0.5" min="0.5" /> <span class="rhythm-desc">分钟</span> </div> </div> <div class="rhythm-row">
+<label class="checkbox-label rhythm-chk"> <input type="checkbox" id="set-rest-enabled" /> <span>定时休息</span> </label>
+<div id="rest-inputs-wrap" class="rhythm-inputs"> <span class="rhythm-sub">连续</span> <input id="set-play-min" class="input-ctrl input-num-md mono" type="number" step="1" min="1" /> <span class="tilde">~</span>
+<input id="set-play-max" class="input-ctrl input-num-md mono" type="number" step="1" min="1" /> <span class="rhythm-sub">分 · 休息</span>
+<input id="set-rest-min" class="input-ctrl input-num-md mono" type="number" step="1" min="1" /> <span class="tilde">~</span>
+<input id="set-rest-max" class="input-ctrl input-num-md mono" type="number" step="1" min="1" /> <span class="rhythm-desc">分钟</span> </div> </div> </div> <div class="full-divider"></div>
+<div class="section-heading"> <span>自动领奖</span> </div> <div class="claim-checks-grid"> <label class="checkbox-label"> <input type="checkbox" id="set-auto-daily" /> <span>每日任务</span> </label>
+<label class="checkbox-label"> <input type="checkbox" id="set-auto-week-ach" /> <span>周成就</span> </label> <label class="checkbox-label"> <input type="checkbox" id="set-auto-perm-ach" />
+<span>永久成就</span> <span class="help-tip" data-tip="永久成就仅能领取一次且印章有有效期，默认不勾选；建议配合下方上限控领使用。">?</span> </label> </div> <div class="stamp-limit-row"> <label class="checkbox-label">
+<input type="checkbox" id="set-stamp-limit" /> <span>印章满额暂停领成就</span> <span class="help-tip" data-tip="领取周/永久成就前检查背包印章余额；若达到或超过上限则跳过（周日周成就照常领）。">?</span> </label>
+<div class="stamp-limit-right"> <span class="threshold-label">上限</span> <input id="set-stamp-threshold" class="input-ctrl input-num-lg mono" type="number" min="0" step="100" /> </div> </div> <div class="quick-claim-row">
+<button id="btn-claim-daily" class="btn btn-secondary btn-claim"> 🎁 <span>领取每日任务</span> </button> <button id="btn-claim-ach" class="btn btn-secondary btn-claim"> 🏆 <span>领取成就奖励</span> </button>
+</div> </div> <div id="tab-pane-system" class="tab-pane"> <div class="section-heading"> <span>运行偏好</span> </div> <div class="pref-list">
+<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-headless" /> <span>静默后台挂机</span>
+<span class="help-tip" data-tip="无头模式运行，桌面与任务栏不显示浏览器窗口；扫码登录仍弹可见窗口，下次开局生效。">?</span> </label> <span class="pref-hint">不弹出浏览器窗口</span> </div>
+<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-show-stamp" /> <span>顶栏显示印章余额</span> </label> <span class="pref-hint">登录后每 10 分钟静默刷新</span> </div>
+<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-auto-schedule" /> <span>定时自动挂机</span>
+<span class="help-tip" data-tip="后台待机时每小时第 05 分（00:05~23:05）检查：已登录且当日未满 30 场则自动开局，已满 30 场自动跳过。">?</span> </label> <span class="pref-hint">每小时 05 分检查，满 30 场跳过</span> </div>
+</div> <div class="section-heading section-heading-mt"> <span>账号与数据</span> </div> <div class="sys-info-list"> <div class="sys-info-row"> <span class="sys-info-key">当前账号</span>
+<span id="sys-account-val" class="sys-info-val">未登录</span> </div> <div class="sys-info-row"> <span class="sys-info-key">陪伴印章</span> <span id="sys-stamp-val" class="sys-info-val mono">--</span>
+</div> <div class="sys-info-row"> <span class="sys-info-key">数据目录</span> <div class="sys-dir-right"> <span id="sys-data-dir" class="sys-info-val mono"></span>
+<button id="btn-open-dir" class="btn-inline-link"> <span>打开目录</span>
+<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /> <polyline points="15 3 21 3 21 9" /> <line x1="10" y1="14" x2="21" y2="3" /> </svg> </button> </div> </div> </div> </div>
+<div id="tab-pane-logs" class="tab-pane tab-pane-logs"> <div class="detail-log-toolbar"> <span id="detail-log-count" class="detail-log-count mono">共 0 / 1000 条</span>
+<div class="detail-log-filters"> <select id="detail-level-filter" class="select-ctrl select-sm"> <option value="all">全部级别</option> <option value="pick">选卡决策</option> <option value="dim">局内采样</option>
+<option value="err">警告与异常</option> </select> <div class="search-box-wrap"> <input id="detail-search-input" class="input-ctrl input-search" type="text" placeholder="搜索日志..." />
+<button id="btn-clear-search" class="search-clear-btn hidden" title="清除搜索"> <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+<line x1="18" y1="6" x2="6" y2="18" /> <line x1="6" y1="6" x2="18" y2="18" /> </svg> </button> </div> </div> </div> <div id="detail-terminal" class="terminal detail-terminal"></div> </div> </div>
+<div class="modal-footer" id="settings-footer"> <div id="settings-footer-config" class="footer-row"> <button id="btn-reset-defaults" class="btn btn-secondary">恢复默认</button> <div class="footer-right">
+<button id="btn-cancel-settings" class="btn btn-secondary">取消</button> <button id="btn-save-settings" class="btn btn-primary">保存设置</button> </div> </div>
+<div id="settings-footer-logs" class="footer-row hidden"> <button id="btn-clear-detail-logs" class="btn btn-secondary">清空日志</button> <div class="footer-right">
+<button id="btn-export-detail-logs" class="btn btn-secondary">导出日志</button> <button id="btn-copy-detail-logs" class="btn btn-primary">复制全部</button>
+<button id="btn-close-detail-logs" class="btn btn-secondary">关闭</button> </div> </div> </div> </div> </div> <div id="history-backdrop" class="modal-backdrop hidden">
+<div class="modal modal-history" role="dialog" aria-modal="true"> <div class="modal-header modal-header-hist"> <div class="hist-title-wrap"> <span class="modal-title">战报与收益明细</span>
+<span id="hist-subtitle" class="hist-subtitle">共 0 场</span> </div> <div class="hist-date-nav"> <button id="btn-hist-prev" class="icon-square-btn" title="前一天">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <polyline points="15 18 9 12 15 6" /> </svg>
+</button> <select id="hist-date-select" class="select-ctrl select-date mono"></select> <button id="btn-hist-next" class="icon-square-btn" title="后一天">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <polyline points="9 18 15 12 9 6" /> </svg> </button>
+<button id="btn-close-history" class="modal-close-btn" title="关闭"> <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+<line x1="18" y1="6" x2="6" y2="18" /> <line x1="6" y1="6" x2="18" y2="18" /> </svg> </button> </div> </div> <div class="hist-content"> <div class="hist-summary-card"> <div class="hist-summary-top">
+<span class="hist-section-label">收益汇总</span> <div class="segmented-ctrl seg-ctrl-sm" id="hist-source-tabs"> <button type="button" class="seg-opt active" data-src="all">全部</button>
+<button type="button" class="seg-opt" data-src="battle">对局结算</button> <button type="button" class="seg-opt" data-src="daily_task">每日任务</button>
+<button type="button" class="seg-opt" data-src="achievement">成就奖励</button> </div> </div> <div id="hist-summary-flow" class="hist-summary-flow"></div> </div> <div class="hist-table-card">
+<div id="hist-table-header" class="hist-table-header"></div> <div id="hist-table-body" class="hist-table-body"></div> </div> </div> <div class="modal-footer hist-footer">
+<button id="btn-hist-close-bottom" class="btn btn-secondary btn-hist-close">关闭</button> </div> </div> </div> <div id="dialog-backdrop" class="modal-backdrop hidden">
+<div class="modal modal-dialog" role="dialog" aria-modal="true"> <div class="modal-header"> <span id="dialog-title" class="modal-title">提示</span> <button id="btn-dialog-x" class="modal-close-btn">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"> <line x1="18" y1="6" x2="6" y2="18" /> <line x1="6" y1="6" x2="18" y2="18" />
+</svg> </button> </div> <div id="dialog-message" class="dialog-body"></div> <div class="modal-footer dialog-footer"> <button id="btn-dialog-cancel" class="btn btn-secondary">取消</button>
+<button id="btn-dialog-ok" class="btn btn-primary">确定</button> </div> </div> </div> <div id="floating-tooltip" class="floating-tooltip hidden"></div> <div id="toast" class="toast hidden"></div>
+<script src="app.js"></script> </body> </html>

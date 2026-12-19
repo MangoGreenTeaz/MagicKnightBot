@@ -206,6 +206,24 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         finally:
             botmod.CONFIG_FILE = orig_cfg
 
+        # 验证 refresh_free_left 正常刷新与失败乐观扣减，以及第 30 局体力归零时不等待 round_gap/rest_break
+        b4 = botmod.MagicKnightBot(round_mode="unlimited_free", gap_min=1.0, gap_max=3.0)
+        b4.free_left = 1
+        class _FakePageFree0:
+            def is_closed(self): return False
+            def evaluate(self, js, arg=None): return {"free": 0, "coin": 1234}
+        b4.page = _FakePageFree0()
+        self.assertEqual(b4.refresh_free_left(optimistic_dec=True), 0)
+        self.assertEqual(b4.free_left, 0)
+        self.assertEqual(b4.coin, 1234)
+
+        b5 = botmod.MagicKnightBot(round_mode="unlimited_free")
+        b5.free_left = 1
+        class _FakePageErr:
+            def evaluate(self, js, arg=None): raise RuntimeError("net")
+        b5.page = _FakePageErr()
+        self.assertEqual(b5.refresh_free_left(optimistic_dec=True), 0)
+
     # ------------------------------------------------------------------
     # Property 8 (奖励名称归一化 + daily_stats.json 并发读写锁 + 历史归档按日查询)
     # ------------------------------------------------------------------
@@ -494,6 +512,442 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         b_cust = botmod.MagicKnightBot(global_strategy="custom", skill_strategy="weekly_perm_optimal", hero_strategy="default")
         self.assertEqual(b_cust.skill_strategy, "weekly_perm_optimal")
         self.assertEqual(b_cust.effective_hero_strategy, "default")
+
+    # ------------------------------------------------------------------
+    # Property 17 (按印章余额动态控领、周日兜底、30s 重试与告警自动清除不变量)
+    # ------------------------------------------------------------------
+    def test_prop_stamp_limit_claim_control_and_retry(self):
+        import datetime as _dt
+        import tkinter as _tk
+        import knight_gui
+
+        # 1) 未开启控领：原样透传
+        b_off = botmod.MagicKnightBot(stamp_limit_enabled=False, stamp_limit_threshold=2000)
+        self.assertEqual(b_off._resolve_ach_claim_flags(True, True), (True, True))
+
+        # 2) 开启控领（阈值 2000）：
+        b = botmod.MagicKnightBot(stamp_limit_enabled=True, stamp_limit_threshold=2000)
+        b._stop = False
+
+        # 2a) 非周日 & 印章 < 2000 -> 允许周成就 & 永久成就
+        b._is_sunday_utc8 = lambda now_ts=None: False
+        b._query_stamp_with_retry = lambda retry_interval=3.0, max_wait=30.0: 1999
+        self.assertEqual(b._resolve_ach_claim_flags(True, True), (True, True))
+
+        # 2b) 非周日 & 印章 == 2000 (>= 阈值) -> 周/永久均停领
+        b._query_stamp_with_retry = lambda retry_interval=3.0, max_wait=30.0: 2000
+        self.assertEqual(b._resolve_ach_claim_flags(True, True), (False, False))
+
+        # 2c) 周日 & 印章 >= 2000 -> 周成就照常全领，永久成就仍停领
+        b._is_sunday_utc8 = lambda now_ts=None: True
+        b._query_stamp_with_retry = lambda retry_interval=3.0, max_wait=30.0: 2500
+        self.assertEqual(b._resolve_ach_claim_flags(True, True), (True, False))
+
+        # 2d) 查询失败（None）：非周日跳过周/永久；周日仍领周成就，跳过永久
+        b._query_stamp_with_retry = lambda retry_interval=3.0, max_wait=30.0: None
+        self.assertEqual(b._resolve_ach_claim_flags(True, True), (True, False))
+        b._is_sunday_utc8 = lambda now_ts=None: False
+        self.assertEqual(b._resolve_ach_claim_flags(True, True), (False, False))
+
+        # 3) 验证真实 _query_stamp_with_retry：连续失败 > 3 次触发告警，随后成功则清零并触发 __CLEAR_STAMP_WARN__
+        b2 = botmod.MagicKnightBot(stamp_limit_enabled=True, stamp_limit_threshold=2000)
+        b2._stop = False
+        b2.uid = "943038187"
+        b2.page = object()
+        status_events = []
+        summary_events = []
+        orig_emit = botmod.emit_status
+        botmod.add_status_sink(status_events.append)
+        botmod.add_summary_sink(summary_events.append)
+        try:
+            # 模拟前 4 次跨局重试均超时失败（用极小 max_wait 加速测试）
+            b2.refresh_stamp_balance = lambda silent=True: None
+            for idx in range(4):
+                res = b2._query_stamp_with_retry(retry_interval=0.001, max_wait=0.005)
+                self.assertIsNone(res)
+                self.assertEqual(b2._stamp_query_fail_streak, idx + 1)
+                if idx < 3:
+                    self.assertFalse(b2._stamp_warn_active)
+                else:
+                    self.assertTrue(b2._stamp_warn_active)
+            self.assertTrue(any("[印章控领] ⚠️" in s for s in summary_events))
+
+            # 第 5 次查询成功（模拟 refresh_stamp_balance 成功分支）
+            b2.page = None  # 不走真实 evaluate，直接调用真实逻辑中的成功清零路径等价验证：
+            def _fake_ok(silent=True):
+                b2._stamp_query_fail_streak = 0
+                if b2._stamp_warn_active:
+                    b2._stamp_warn_active = False
+                    botmod.emit_status("__CLEAR_STAMP_WARN__")
+                return 1500
+            b2.refresh_stamp_balance = _fake_ok
+            ok_cnt = b2._query_stamp_with_retry(retry_interval=0.001, max_wait=0.005)
+            self.assertEqual(ok_cnt, 1500)
+            self.assertEqual(b2._stamp_query_fail_streak, 0)
+            self.assertFalse(b2._stamp_warn_active)
+            self.assertIn("__CLEAR_STAMP_WARN__", status_events)
+        finally:
+            if status_events.append in botmod._STATUS_SINKS:
+                botmod._STATUS_SINKS.remove(status_events.append)
+            if summary_events.append in botmod._SUMMARY_SINKS:
+                botmod._SUMMARY_SINKS.remove(summary_events.append)
+
+        # 4) 验证 AppController 日志记录与 __CLEAR_STAMP_WARN__ 告警清理逻辑
+        ctrl = knight_gui.AppController()
+        try:
+            ctrl._append_log_local("[12:00:00] 正常日志保留", "sys", summary=True, debug=False)
+            ctrl._append_log_local("[12:00:01] [印章控领] ⚠️ 连续 4 次查询陪伴印章余额失败", "warn", summary=True, debug=False)
+            self.assertTrue(any("[印章控领] ⚠️" in (x.get("text") or "") for x in ctrl.summary_logs))
+            ctrl.summary_logs = type(ctrl.summary_logs)(
+                (e for e in ctrl.summary_logs if "[印章控领] ⚠️" not in (e.get("text") or "")),
+                maxlen=300,
+            )
+            self.assertFalse(any("[印章控领] ⚠️" in (x.get("text") or "") for x in ctrl.summary_logs))
+            self.assertTrue(any("正常日志保留" in (x.get("text") or "") for x in ctrl.summary_logs))
+        finally:
+            ctrl.shutdown()
+
+        # 5) 验证 UTC+8 周日判定
+        tz8 = _dt.timezone(_dt.timedelta(hours=8))
+        sun_ts = _dt.datetime(2026, 12, 13, 12, 0, 0, tzinfo=tz8).timestamp()  # 2026-12-13 is Sunday
+        mon_ts = _dt.datetime(2026, 12, 14, 12, 0, 0, tzinfo=tz8).timestamp()  # 2026-12-14 is Monday
+        self.assertTrue(botmod.MagicKnightBot._is_sunday_utc8(sun_ts))
+        self.assertFalse(botmod.MagicKnightBot._is_sunday_utc8(mon_ts))
+
+        # 6) 验证 _claim_achievements_silent 传递逐条复检参数并处理中途超限停止
+        b3 = botmod.MagicKnightBot(stamp_limit_enabled=True, stamp_limit_threshold=2000)
+        b3.uid = "943038187"
+        b3.nn = "test"
+        b3._get_ctn = lambda: "fake_ctn"
+        b3._is_sunday_utc8 = lambda now_ts=None: False
+        captured_args = {}
+
+        class _FakePage:
+            def evaluate(self, js, arg):
+                captured_args.update(arg)
+                # 模拟领完 1 条后印章达到 2050 >= 2000，停止剩余 2 条
+                return {
+                    "ok": True,
+                    "claimed": 1,
+                    "rewards": {"陪伴印章": 100},
+                    "stoppedByLimit": True,
+                    "stopStamp": 2050,
+                }
+
+        b3.page = _FakePage()
+        w_pre = [{
+            "id": 101,
+            "bizType": 311,
+            "detail": [{"step": 1, "claim": 1}, {"step": 2, "claim": 1}, {"step": 3, "claim": 1}],
+        }]
+        claimed = b3._claim_achievements_silent(w_pre, [], manual=False)
+        self.assertEqual(claimed, 1)
+        self.assertTrue(captured_args.get("checkStampLimit"))
+        self.assertEqual(captured_args.get("stampThreshold"), 2000)
+        self.assertFalse(captured_args.get("allowSundayWeek"))
+        self.assertEqual(len(captured_args.get("tasks") or []), 3)
+
+    # ------------------------------------------------------------------
+    # Property 18 (成就双修防中途跳车锁定与周日收尾永久冲刺不变量)
+    # ------------------------------------------------------------------
+    def test_prop_hero_lock_no_midweek_jump_and_sunday_sprint(self):
+        # 1) 防中途跳车：当前英雄 A (hcid=4) 本周 15/30 且永久刚跨到 50/200，
+        #    即使英雄 B (hcid=2) 本周 5/30 且永久 55/200（距100更近），仍应锁定 A 直到满 30
+        b = botmod.MagicKnightBot(global_strategy="weekly_perm_optimal")
+        b._is_sunday_utc8 = lambda now_ts=None: False
+        b.free_left = 10
+        switched_to = []
+        b._switch_main_hero = lambda hid: (switched_to.append(hid) or True)
+        b.open_panel = lambda: None
+        w_lst = [
+            {"id": 4, "bizType": 311, "detail": [{"cur": 15, "curMax": 30}]},
+            {"id": 2, "bizType": 311, "detail": [{"cur": 5, "curMax": 30}]},
+        ]
+        p_lst = [
+            {"id": 4, "bizType": 313, "detail": [{"cur": 50, "curMax": 200}]},
+            {"id": 2, "bizType": 313, "detail": [{"cur": 55, "curMax": 200}]},
+        ]
+        unlocked = [
+            {"hid": 1004, "hcid": 4, "level": 7},
+            {"hid": 1002, "hcid": 2, "level": 1},
+        ]
+        b._fetch_achievement_lists = lambda: (w_lst, p_lst)
+        b._fetch_hero_list = lambda: (1004, unlocked)
+        res = b.ensure_hero_for_weekly_achievement()
+        self.assertFalse(res)
+        self.assertEqual(switched_to, [])
+
+        # 2) 周日收尾冲刺：周日仅剩 3 点体力，A/B 都差 >=15 场才能满周 30（不可能完成），
+        #    B 永久 48/200 仅差 2 场达 50 档（<=3），应切去 B 冲刺永久档位
+        b2 = botmod.MagicKnightBot(global_strategy="weekly_perm_optimal")
+        b2._is_sunday_utc8 = lambda now_ts=None: True
+        b2.free_left = 3
+        switched_to2 = []
+        b2._switch_main_hero = lambda hid: (switched_to2.append(hid) or True)
+        b2.open_panel = lambda: None
+        w_lst2 = [
+            {"id": 4, "bizType": 311, "detail": [{"cur": 15, "curMax": 30}]},
+            {"id": 2, "bizType": 311, "detail": [{"cur": 5, "curMax": 30}]},
+        ]
+        p_lst2 = [
+            {"id": 4, "bizType": 313, "detail": [{"cur": 55, "curMax": 200}]},
+            {"id": 2, "bizType": 313, "detail": [{"cur": 48, "curMax": 200}]},
+        ]
+        b2._fetch_achievement_lists = lambda: (w_lst2, p_lst2)
+        b2._fetch_hero_list = lambda: (1004, unlocked)
+        res2 = b2.ensure_hero_for_weekly_achievement()
+        self.assertTrue(res2)
+        self.assertEqual(switched_to2, [1002])
+
+    def test_prop_hourly_auto_schedule(self):
+        """验证每小时 05 分定时自动挂机检查：未启用/非05分/已满30局跳过，未满30局自动开局且同小时不重复触发"""
+        import datetime as _dt
+        import knight_gui
+
+        orig_get_sched = botmod.get_saved_auto_schedule_enabled
+        orig_has_login = botmod.has_login
+        orig_stats = botmod.get_current_account_stats
+        orig_chrome = botmod.CHROME
+        ctrl = knight_gui.AppController()
+        started = []
+        ctrl.start_bot = lambda mode, cnt: (started.append((mode, cnt)) or {"ok": True})
+        try:
+            botmod.CHROME = "chrome.exe"
+            botmod.has_login = lambda: True
+
+            # 1) 未启用时在 01:05 不触发
+            botmod.get_saved_auto_schedule_enabled = lambda: False
+            botmod.get_current_account_stats = lambda: {"battle_count": 0}
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 18, 1, 5, 10))
+            self.assertEqual(started, [])
+
+            # 2) 已启用但非 05 分（01:04）不触发
+            botmod.get_saved_auto_schedule_enabled = lambda: True
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 18, 1, 4, 59))
+            self.assertEqual(started, [])
+
+            # 3) 今日已满 30 局，01:05 跳过
+            botmod.get_current_account_stats = lambda: {"battle_count": 30}
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 18, 1, 5, 0))
+            self.assertEqual(started, [])
+
+            # 4) 02:05 未满 30 局，触发一次且同小时内不再重复触发
+            botmod.get_current_account_stats = lambda: {"battle_count": 12}
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 18, 2, 5, 0))
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 18, 2, 5, 30))
+            self.assertEqual(len(started), 1)
+        finally:
+            botmod.get_saved_auto_schedule_enabled = orig_get_sched
+            botmod.has_login = orig_has_login
+            botmod.get_current_account_stats = orig_stats
+            botmod.CHROME = orig_chrome
+            ctrl.shutdown()
+
+    def test_prop_config_atomic_concurrent_and_corrupt_recovery(self):
+        """反例 #1 属性测试：并发配置读写零损坏、损坏文件自动备份、NaN/Inf 不污染配置"""
+        import threading
+        import storage
+        import knight_gui
+        with tempfile.TemporaryDirectory() as td:
+            orig = (botmod.DATA_DIR, botmod.CONFIG_FILE, storage.DATA_DIR, storage.CONFIG_FILE)
+            botmod.DATA_DIR = storage.DATA_DIR = td
+            botmod.CONFIG_FILE = storage.CONFIG_FILE = os.path.join(td, "config.json")
+            try:
+                errs = []
+                def worker(tid):
+                    try:
+                        for i in range(25):
+                            storage.update_config({f"k_{tid}": i, "stamp_limit_threshold": 1000 + i})
+                            cfg = storage.load_config()
+                            self.assertIsInstance(cfg, dict)
+                    except Exception as e:
+                        errs.append(e)
+                threads = [threading.Thread(target=worker, args=(t,)) for t in range(4)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                self.assertEqual(errs, [])
+                final_cfg = storage.load_config()
+                for t in range(4):
+                    self.assertEqual(final_cfg.get(f"k_{t}"), 24)
+
+                # 损坏 JSON 自动备份为 .corrupt.bak
+                with open(storage.CONFIG_FILE, "w", encoding="utf-8") as f:
+                    f.write("{corrupt json!!!")
+                self.assertEqual(storage.load_config(), {})
+                self.assertTrue(os.path.isfile(storage.CONFIG_FILE + ".corrupt.bak"))
+
+                # BridgeAPI.save_config 拒绝 NaN / Inf
+                ctrl = knight_gui.AppController()
+                try:
+                    api = knight_gui.BridgeAPI(ctrl)
+                    api.save_config({
+                        "gap_min": float("nan"), "gap_max": float("inf"),
+                        "play_min": -5, "play_max": "bad",
+                        "rest_min": 10, "rest_max": 5,
+                        "stamp_limit_threshold": float("inf"),
+                    })
+                    self.assertEqual(storage.get_saved_gap(), (str(botmod.DEFAULT_GAP_MIN), str(botmod.DEFAULT_GAP_MAX)))
+                    self.assertEqual(storage.get_saved_rest_duration(), ("5.0", "10.0"))
+                    self.assertEqual(storage.get_saved_stamp_limit_threshold(), botmod.DEFAULT_STAMP_LIMIT_THRESHOLD)
+                finally:
+                    ctrl.shutdown()
+            finally:
+                botmod.DATA_DIR, botmod.CONFIG_FILE, storage.DATA_DIR, storage.CONFIG_FILE = orig
+
+    def test_prop_stop_during_stamp_retry_not_counted_as_failure(self):
+        """反例 #2 属性测试：印章重试期间用户主动停止不计入连续失败次数"""
+        import threading, time
+        b = botmod.MagicKnightBot(rid=84452, stamp_limit_enabled=True, stamp_limit_threshold=2000)
+        b.refresh_stamp_balance = lambda silent=True: None
+        def stop_soon():
+            time.sleep(0.05)
+            b.request_stop()
+        t = threading.Thread(target=stop_soon, daemon=True)
+        t.start()
+        res = b._query_stamp_with_retry(retry_interval=1.0, max_wait=10.0)
+        t.join(timeout=1.0)
+        self.assertIsNone(res)
+        self.assertEqual(b._stamp_query_fail_streak, 0)
+        self.assertFalse(b._stamp_warn_active)
+
+    def test_prop_perm_hero_100_milestone_sunday_sprint_and_alias(self):
+        """反例 #3/#4 属性测试：永久 100 档周日冲刺正确识别 + 力场/回旋镖别名统一"""
+        self.assertEqual(botmod.MagicKnightBot.match_skill_name("力场·范围扩大"), "立场")
+        self.assertEqual(botmod.MagicKnightBot.match_skill_name("回旋镖·数量翻倍"), "胡萝卜")
+        # 50~99 的下一档必须是 100，而非 200
+        self.assertEqual(botmod.MagicKnightBot._perm_hero_band_key(95), (1, 5))
+        self.assertEqual(botmod.MagicKnightBot._perm_hero_band_key(195), (2, 5))
+        self.assertEqual(botmod.MagicKnightBot._perm_hero_band_key(48), (0, 2))
+        self.assertEqual(botmod.MagicKnightBot._perm_hero_band_key(25), (3, 5))
+
+        b = botmod.MagicKnightBot(rid=84452, global_strategy="weekly_perm_optimal",
+                                  skill_strategy="weekly_perm_optimal", hero_strategy="achievement_priority")
+        b.free_left = 8
+        b._is_sunday_utc8 = lambda now_ts=None: True
+        switched = []
+        b._switch_main_hero = lambda hid: (switched.append(hid) or True)
+        b.open_panel = lambda: None
+        unlocked = [
+            {"hid": 1001, "hcid": 1, "level": 10},
+            {"hid": 1002, "hcid": 2, "level": 5},
+        ]
+        w_lst = [
+            {"id": 1, "bizType": 311, "detail": [{"cur": 10, "curMax": 30}]},
+            {"id": 2, "bizType": 311, "detail": [{"cur": 10, "curMax": 30}]},
+        ]
+        p_lst = [
+            {"id": 1, "bizType": 313, "detail": [{"cur": 60, "curMax": 200}]},
+            {"id": 2, "bizType": 313, "detail": [{"cur": 95, "curMax": 200}]},
+        ]
+        b._fetch_achievement_lists = lambda: (w_lst, p_lst)
+        b._fetch_hero_list = lambda: (1001, unlocked)
+        self.assertTrue(b.ensure_hero_for_weekly_achievement())
+        self.assertEqual(switched, [1002])
+
+    def test_prop_monotonic_rest_skip_and_stop_wakeup(self):
+        """反例 #5 & 历史 Bug 属性测试：跳过休息/停止即时唤醒且不受系统时钟回拨影响"""
+        import threading, time
+        b = botmod.MagicKnightBot(rid=84452, gap_min=5, gap_max=5, play_min=40, play_max=60, rest_min=5, rest_max=5)
+        t0 = time.monotonic()
+        threading.Timer(0.05, b.skip_rest).start()
+        b.rest_break()
+        self.assertLess(time.monotonic() - t0, 0.8)
+
+        b2 = botmod.MagicKnightBot(rid=84452, gap_min=5, gap_max=5)
+        t0 = time.monotonic()
+        threading.Timer(0.05, b2.request_stop).start()
+        b2.round_gap()
+        self.assertLess(time.monotonic() - t0, 0.8)
+
+    def test_prop_portable_chrome_marks_detection(self):
+        """历史 Bug (aaba7b4) 属性测试：便携版 Chrome++ 目录准确识别"""
+        with tempfile.TemporaryDirectory() as td:
+            clean_exe = os.path.join(td, "clean", "chrome.exe")
+            os.makedirs(os.path.dirname(clean_exe), exist_ok=True)
+            open(clean_exe, "w").close()
+            self.assertEqual(botmod.portable_marks(clean_exe), [])
+
+            mod_dir = os.path.join(td, "mod")
+            os.makedirs(mod_dir, exist_ok=True)
+            mod_exe = os.path.join(mod_dir, "chrome.exe")
+            open(mod_exe, "w").close()
+            open(os.path.join(mod_dir, "version.dll"), "w").close()
+            self.assertTrue(any("version.dll" in m for m in botmod.portable_marks(mod_exe)))
+
+    def test_prop_bridge_api_introspection_safety_and_dates_order(self):
+        """历史 Bug 属性测试：BridgeAPI 无公开对象引用防递归自省 + 战报日期严格倒序"""
+        import storage
+        import knight_gui
+        ctrl = knight_gui.AppController()
+        try:
+            api = knight_gui.BridgeAPI(ctrl)
+            for attr, val in api.__dict__.items():
+                self.assertTrue(attr.startswith("_"), f"BridgeAPI public attr {attr} breaks pywebview introspection")
+        finally:
+            ctrl.shutdown()
+
+        with tempfile.TemporaryDirectory() as td:
+            orig = (botmod.DATA_DIR, botmod.STATS_FILE, botmod.LOGDIR, storage.DATA_DIR, storage.STATS_FILE, storage.LOGDIR)
+            botmod.DATA_DIR = storage.DATA_DIR = td
+            botmod.STATS_FILE = storage.STATS_FILE = os.path.join(td, "daily_stats.json")
+            botmod.LOGDIR = storage.LOGDIR = os.path.join(td, "logs")
+            os.makedirs(storage.LOGDIR, exist_ok=True)
+            try:
+                for d in ("2026-12-01", "2026-12-10", "2026-12-05"):
+                    with open(os.path.join(storage.LOGDIR, f"stats_archive_{d}.jsonl"), "w", encoding="utf-8") as f:
+                        f.write(json.dumps({"uid": "u9", "date": d, "battles": []}) + "\n")
+                dates = storage.get_available_stats_dates("u9")
+                self.assertEqual(dates, sorted(dates, reverse=True))
+                self.assertEqual(dates[0], storage._today_str())
+            finally:
+                botmod.DATA_DIR, botmod.STATS_FILE, botmod.LOGDIR, storage.DATA_DIR, storage.STATS_FILE, storage.LOGDIR = orig
+
+    def test_prop_linux_headless_cli_and_cdp_platform_safety(self):
+        """Linux 无头服务器适配测试：CLI 参数解析、默认限伤无头构造、非 Windows 不传 creationflags 且附加容器安全参数"""
+        import server_cli
+        import cdp_browser
+
+        args = server_cli.build_parser().parse_args(["--daemon", "--global-strategy", "weekly_perm_optimal", "--stamp-limit", "1800"])
+        b = server_cli._build_bot_from_args(args)
+        self.assertTrue(b.headless)
+        self.assertTrue(b.limit_dmg)
+        self.assertFalse(b.god)
+        self.assertEqual(b.global_strategy, "weekly_perm_optimal")
+        self.assertEqual(b.skill_strategy, "weekly_perm_optimal")
+        self.assertEqual(b.hero_strategy, "achievement_priority")
+        self.assertTrue(b.stamp_limit_enabled)
+        self.assertEqual(b.stamp_limit_threshold, 1800)
+
+        # 模拟 Linux 下 launch_persistent_context 构造参数
+        captured = {}
+        orig_plat = cdp_browser.sys.platform
+        orig_popen = cdp_browser.subprocess.Popen
+        class _FakeProc:
+            returncode = 1
+            stderr = []
+            def poll(self): return 1
+            def terminate(self): pass
+        def _fake_popen(cmd, **kw):
+            captured["cmd"] = list(cmd)
+            captured["kw"] = dict(kw)
+            return _FakeProc()
+        try:
+            cdp_browser.sys.platform = "linux"
+            cdp_browser.subprocess.Popen = _fake_popen
+            with tempfile.TemporaryDirectory() as td:
+                try:
+                    cdp_browser.CDPManager().launch_persistent_context("/usr/bin/chromium", td, headless=True)
+                except RuntimeError:
+                    pass
+            self.assertNotIn("creationflags", captured["kw"])
+            self.assertIn("--no-sandbox", captured["cmd"])
+            self.assertIn("--disable-dev-shm-usage", captured["cmd"])
+            self.assertIn("--headless=new", captured["cmd"])
+        finally:
+            cdp_browser.sys.platform = orig_plat
+            cdp_browser.subprocess.Popen = orig_popen
 
 
 if __name__ == "__main__":

@@ -1,0 +1,15 @@
+[Unit]
+Description=Douyu Magic Knight Headless Bot Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/douyu-magic-knight
+ExecStart=/usr/bin/python3 /opt/douyu-magic-knight/server_cli.py --daemon --limit-dmg --run-now
+Restart=on-failure
+RestartSec=30
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

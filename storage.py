@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""魔法骑士 · 配置与战报持久化存储模块"""
+"""魔法骑士 · 配置与战报持久化存储模块（线程安全原子落盘 + 内存缓存）"""
+import copy
 import datetime
 import json
 import math
@@ -24,301 +25,283 @@ def _writable(d):
         return False
 
 
-DATA_DIR = APP_DIR if _writable(APP_DIR) else os.path.join(
-    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "DouyuMagicKnight")
+_DEFAULT_USER_DATA = (
+    os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "DouyuMagicKnight")
+    if sys.platform == "win32"
+    else os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "DouyuMagicKnight")
+)
+DATA_DIR = APP_DIR if _writable(APP_DIR) else _DEFAULT_USER_DATA
 os.makedirs(DATA_DIR, exist_ok=True)
 LOGDIR = os.path.join(DATA_DIR, "logs")
 
 
 def _cfg_attr(name, default):
     m = sys.modules.get("bot")
-    if m is not None and hasattr(m, name):
-        return getattr(m, name)
-    return default
+    return getattr(m, name) if (m is not None and hasattr(m, name)) else default
 
 
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 STATS_FILE = os.path.join(DATA_DIR, "daily_stats.json")
+AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
+
 DEFAULT_RID = 84452
-DEFAULT_GLOBAL_STRATEGY = "default"      # default | weekly_perm_optimal | custom
-DEFAULT_SKILL_STRATEGY = "default"       # default | weekly_achievement | weekly_perm_optimal
-DEFAULT_HERO_STRATEGY = "default"        # default | achievement_priority
-DEFAULT_COMBAT_MODE = "limit_dmg"        # limit_dmg | god
+DEFAULT_GLOBAL_STRATEGY = "default"
+DEFAULT_SKILL_STRATEGY = "default"
+DEFAULT_HERO_STRATEGY = "default"
+DEFAULT_COMBAT_MODE = "limit_dmg"
 DEFAULT_AUTO_CLAIM_DAILY = True
 DEFAULT_AUTO_CLAIM_WEEK_ACH = True
 DEFAULT_AUTO_CLAIM_PERM_ACH = False
 DEFAULT_AUTO_CLAIM_ACH = True
 DEFAULT_HEADLESS_MODE = False
-DEFAULT_ROUND_MODE = "unlimited_free"    # unlimited_coin | unlimited_free | custom
+DEFAULT_SHOW_HEADER_STAMP = True
+DEFAULT_MINIMIZE_TO_TRAY = False
+DEFAULT_NOTIFY_ON_STOP = False
+DEFAULT_AUTO_SCHEDULE_ENABLED = False
+DEFAULT_STAMP_LIMIT_ENABLED = False
+DEFAULT_STAMP_LIMIT_THRESHOLD = 2000
+DEFAULT_ROUND_MODE = "unlimited_free"
 DEFAULT_CUSTOM_ROUNDS = 1
-DEFAULT_GAP_MIN = 1.0                    # 局间随机间隔下限（分钟）
-DEFAULT_GAP_MAX = 3.0                    # 局间随机间隔上限（分钟）
-DEFAULT_PLAY_MIN = 40.0                  # 连续对局时长下限（分钟）
-DEFAULT_PLAY_MAX = 60.0                  # 连续对局时长上限（分钟）
-DEFAULT_REST_MIN = 5.0                   # 休息时长下限（分钟）
-DEFAULT_REST_MAX = 20.0                  # 休息时长上限（分钟）
-DEFAULT_THEME_MODE = "light"             # dark | light（默认浅色模式）
-AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
+DEFAULT_GAP_MIN, DEFAULT_GAP_MAX = 1.0, 3.0
+DEFAULT_PLAY_MIN, DEFAULT_PLAY_MAX = 40.0, 60.0
+DEFAULT_REST_MIN, DEFAULT_REST_MAX = 5.0, 20.0
+DEFAULT_THEME_MODE = "light"
+
+_CFG_LOCK = threading.RLock()
+_CFG_CACHE = None  # (path, mtime_ns, size, dict)
+_STATS_LOCK = threading.RLock()
+_STATS_CACHE = None  # (path, mtime_ns, size, dict)
+_STATS_VIEW_CACHE = {}  # (sig, uid_key, today) -> view dict
+_STATS_SINKS = []
 
 
-def load_config():
-    """读取本地持久化配置（_cfg_attr("DATA_DIR", DATA_DIR)/config.json）"""
+def _file_sig(path):
     try:
-        if os.path.isfile(_cfg_attr("CONFIG_FILE", CONFIG_FILE)):
-            with open(_cfg_attr("CONFIG_FILE", CONFIG_FILE), "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
-    except Exception:
-        pass
-    return {}
+        st = os.stat(path)
+        return (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
-def save_config(cfg):
-    """写入本地持久化配置（_cfg_attr("DATA_DIR", DATA_DIR)/config.json）"""
+def _atomic_write_json(path, data, indent=2):
+    os.makedirs(os.path.dirname(path) or _cfg_attr("DATA_DIR", DATA_DIR), exist_ok=True)
+    tmp = f"{path}.{threading.get_ident()}.tmp"
     try:
-        os.makedirs(_cfg_attr("DATA_DIR", DATA_DIR), exist_ok=True)
-        with open(_cfg_attr("CONFIG_FILE", CONFIG_FILE), "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=indent)
+            f.flush()
+        os.replace(tmp, path)
         return True
     except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
         return False
 
 
+def _load_config_ro():
+    global _CFG_CACHE
+    path = _cfg_attr("CONFIG_FILE", CONFIG_FILE)
+    with _CFG_LOCK:
+        sig = _file_sig(path)
+        if sig is None:
+            _CFG_CACHE = None
+            return {}
+        if _CFG_CACHE and _CFG_CACHE[:3] == sig:
+            return _CFG_CACHE[3]
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                _CFG_CACHE = (*sig, dict(data))
+                return _CFG_CACHE[3]
+        except Exception:
+            try:
+                bak = path + ".corrupt.bak"
+                if os.path.isfile(path) and not os.path.exists(bak):
+                    os.replace(path, bak)
+            except OSError:
+                pass
+        _CFG_CACHE = None
+        return {}
+
+
+def load_config():
+    """读取本地持久化配置（带 mtime 内存缓存；损坏时自动备份避免误覆盖）"""
+    ro = _load_config_ro()
+    return {k: (dict(v) if isinstance(v, dict) else v) for k, v in ro.items()}
+
+
+def save_config(cfg):
+    """线程安全原子写入 config.json 并刷新内存缓存"""
+    global _CFG_CACHE
+    path = _cfg_attr("CONFIG_FILE", CONFIG_FILE)
+    with _CFG_LOCK:
+        if not _atomic_write_json(path, cfg):
+            return False
+        sig = _file_sig(path)
+        _CFG_CACHE = (*sig, dict(cfg)) if sig else None
+        return True
+
+
+def update_config(updates):
+    """批量原子更新多个配置键（仅 1 次磁盘写入）"""
+    with _CFG_LOCK:
+        cfg = load_config()
+        for k, v in (updates or {}).items():
+            if v is None:
+                cfg.pop(k, None)
+            else:
+                cfg[k] = v
+        return save_config(cfg)
+
+
+# ---------------- 声明式配置读写表（保留全部历史函数名兼容） ----------------
+_BOOL_FIELDS = {
+    "auto_claim_daily": DEFAULT_AUTO_CLAIM_DAILY,
+    "auto_claim_perm_ach": DEFAULT_AUTO_CLAIM_PERM_ACH,
+    "headless_mode": DEFAULT_HEADLESS_MODE,
+    "show_header_stamp": DEFAULT_SHOW_HEADER_STAMP,
+    "minimize_to_tray": DEFAULT_MINIMIZE_TO_TRAY,
+    "notify_on_stop": DEFAULT_NOTIFY_ON_STOP,
+    "auto_schedule_enabled": DEFAULT_AUTO_SCHEDULE_ENABLED,
+    "stamp_limit_enabled": DEFAULT_STAMP_LIMIT_ENABLED,
+}
+
+_ENUM_FIELDS = {
+    "skill_strategy": (("default", "weekly_achievement", "weekly_perm_optimal"), DEFAULT_SKILL_STRATEGY),
+    "hero_strategy": (("default", "achievement_priority"), DEFAULT_HERO_STRATEGY),
+    "combat_mode": (("limit_dmg", "god"), DEFAULT_COMBAT_MODE),
+    "round_mode": (("unlimited_free", "custom"), DEFAULT_ROUND_MODE),
+    "theme_mode": (("dark", "light"), DEFAULT_THEME_MODE),
+}
+
+
+def _make_bool_pair(key, default):
+    def _get():
+        v = _load_config_ro().get(key)
+        return bool(v) if isinstance(v, bool) else default
+    def _save(enabled):
+        return update_config({key: bool(enabled)})
+    return _get, _save
+
+
+def _make_enum_pair(cfg_key, allowed, default):
+    def _get():
+        v = str(_load_config_ro().get(cfg_key) or "").strip()
+        return v if v in allowed else default
+    def _save(val):
+        return update_config({cfg_key: val if val in allowed else default})
+    return _get, _save
+
+
+for _k, _d in _BOOL_FIELDS.items():
+    globals()[f"get_saved_{_k}"], globals()[f"save_{_k}"] = _make_bool_pair(_k, _d)
+
+for _k, (_allowed, _d) in _ENUM_FIELDS.items():
+    _ck = "theme" if _k == "theme_mode" else _k
+    globals()[f"get_saved_{_k}"], globals()[f"save_{_k}"] = _make_enum_pair(_ck, _allowed, _d)
+
+
 def get_saved_rid():
-    """读取本地已保存的用户自定义房间号；无记录或无效时返回空串"""
-    raw = str(load_config().get("rid") or "").strip()
+    raw = str(_load_config_ro().get("rid") or "").strip()
     return raw if (raw.isdigit() and int(raw) > 0) else ""
 
-
 def save_rid(rid):
-    """保存或重置本地房间号记忆（传入空串/None 表示清空并恢复默认）"""
-    cfg = load_config()
     val = str(rid or "").strip()
-    if val and val.isdigit() and int(val) > 0:
-        cfg["rid"] = val
-    else:
-        cfg.pop("rid", None)
-    return save_config(cfg)
-
-
-def get_saved_skill_strategy():
-    """读取本地保存的技能选择策略（默认 'default'）"""
-    val = str(load_config().get("skill_strategy") or "").strip()
-    return val if val in ("default", "weekly_achievement", "weekly_perm_optimal") else DEFAULT_SKILL_STRATEGY
-
-
-def save_skill_strategy(strategy):
-    """持久化技能选择策略"""
-    cfg = load_config()
-    cfg["skill_strategy"] = strategy if strategy in ("default", "weekly_achievement", "weekly_perm_optimal") else DEFAULT_SKILL_STRATEGY
-    return save_config(cfg)
-
+    return update_config({"rid": val if (val.isdigit() and int(val) > 0) else None})
 
 def get_saved_global_strategy():
-    """读取本地保存的全局策略（default | weekly_perm_optimal | custom）"""
-    cfg = load_config()
+    cfg = _load_config_ro()
     val = str(cfg.get("global_strategy") or "").strip()
     if val in ("default", "weekly_perm_optimal", "custom"):
         return val
-    sk = get_saved_skill_strategy()
-    hr = get_saved_hero_strategy()
+    sk, hr = get_saved_skill_strategy(), get_saved_hero_strategy()
     if sk == "default" and hr == "default":
         return "default"
-    if sk == "weekly_perm_optimal" and hr == "achievement_priority":
-        return "weekly_perm_optimal"
-    return "custom"
-
+    return "weekly_perm_optimal" if (sk == "weekly_perm_optimal" and hr == "achievement_priority") else "custom"
 
 def save_global_strategy(strategy):
-    """持久化全局策略（default | weekly_perm_optimal | custom）"""
-    cfg = load_config()
-    cfg["global_strategy"] = strategy if strategy in ("default", "weekly_perm_optimal", "custom") else DEFAULT_GLOBAL_STRATEGY
-    return save_config(cfg)
-
-
-def get_saved_hero_strategy():
-    """读取本地保存的英雄选择策略（默认 'default'）"""
-    val = str(load_config().get("hero_strategy") or "").strip()
-    return val if val in ("default", "achievement_priority") else DEFAULT_HERO_STRATEGY
-
-
-def save_hero_strategy(strategy):
-    """持久化英雄选择策略（default | achievement_priority）"""
-    cfg = load_config()
-    cfg["hero_strategy"] = strategy if strategy in ("default", "achievement_priority") else DEFAULT_HERO_STRATEGY
-    return save_config(cfg)
-
-
-def get_saved_combat_mode():
-    """读取本地保存的战斗模式（默认 'limit_dmg'）"""
-    val = str(load_config().get("combat_mode") or "").strip()
-    return val if val in ("limit_dmg", "god") else DEFAULT_COMBAT_MODE
-
-
-def save_combat_mode(mode):
-    """持久化战斗模式（limit_dmg | god）"""
-    cfg = load_config()
-    cfg["combat_mode"] = mode if mode in ("limit_dmg", "god") else DEFAULT_COMBAT_MODE
-    return save_config(cfg)
-
-
-def get_saved_auto_claim_daily():
-    """读取本地保存的「自动领取每日任务奖励」开关（默认 True）"""
-    val = load_config().get("auto_claim_daily")
-    return bool(val) if isinstance(val, bool) else DEFAULT_AUTO_CLAIM_DAILY
-
-
-def save_auto_claim_daily(enabled):
-    """持久化「自动领取每日任务奖励」开关"""
-    cfg = load_config()
-    cfg["auto_claim_daily"] = bool(enabled)
-    return save_config(cfg)
-
+    return update_config({"global_strategy": strategy if strategy in ("default", "weekly_perm_optimal", "custom") else DEFAULT_GLOBAL_STRATEGY})
 
 def get_saved_auto_claim_week_ach():
-    """读取本地保存的「自动领取周成就」开关（默认 True）"""
-    cfg = load_config()
-    val = cfg.get("auto_claim_week_ach")
-    if isinstance(val, bool):
-        return val
+    cfg = _load_config_ro()
+    v = cfg.get("auto_claim_week_ach")
+    if isinstance(v, bool):
+        return v
     legacy = cfg.get("auto_claim_ach")
     return bool(legacy) if isinstance(legacy, bool) else DEFAULT_AUTO_CLAIM_WEEK_ACH
 
+def save_auto_claim_week_ach(enabled): return update_config({"auto_claim_week_ach": bool(enabled)})
+get_saved_auto_claim_ach, save_auto_claim_ach = get_saved_auto_claim_week_ach, save_auto_claim_week_ach
 
-def save_auto_claim_week_ach(enabled):
-    """持久化「自动领取周成就」开关"""
-    cfg = load_config()
-    cfg["auto_claim_week_ach"] = bool(enabled)
-    return save_config(cfg)
-
-
-def get_saved_auto_claim_perm_ach():
-    """读取本地保存的「自动领取永久成就」开关（默认 False）"""
-    val = load_config().get("auto_claim_perm_ach")
-    return bool(val) if isinstance(val, bool) else DEFAULT_AUTO_CLAIM_PERM_ACH
-
-
-def save_auto_claim_perm_ach(enabled):
-    """持久化「自动领取永久成就」开关"""
-    cfg = load_config()
-    cfg["auto_claim_perm_ach"] = bool(enabled)
-    return save_config(cfg)
+def get_saved_stamp_limit_threshold():
+    raw = _load_config_ro().get("stamp_limit_threshold")
+    try:
+        if raw is not None and str(raw).strip() != "":
+            f = float(raw)
+            if math.isfinite(f):
+                return max(0, int(f))
+    except Exception:
+        pass
+    return DEFAULT_STAMP_LIMIT_THRESHOLD
 
 
-def get_saved_headless_mode():
-    """读取本地保存的「静默后台挂机（隐藏浏览器）」开关（默认 False）"""
-    val = load_config().get("headless_mode")
-    return bool(val) if isinstance(val, bool) else DEFAULT_HEADLESS_MODE
+def save_stamp_limit_threshold(threshold):
+    try:
+        f = float(threshold)
+        val = max(0, int(f)) if math.isfinite(f) else DEFAULT_STAMP_LIMIT_THRESHOLD
+    except Exception:
+        val = DEFAULT_STAMP_LIMIT_THRESHOLD
+    return update_config({"stamp_limit_threshold": val})
 
 
-def save_headless_mode(enabled):
-    """持久化「静默后台挂机（隐藏浏览器）」开关"""
-    cfg = load_config()
-    cfg["headless_mode"] = bool(enabled)
-    return save_config(cfg)
+def get_saved_window_pos():
+    pos = _load_config_ro().get("window_pos")
+    if isinstance(pos, dict) and pos.get("x") is not None and pos.get("y") is not None:
+        try:
+            return int(pos["x"]), int(pos["y"])
+        except Exception:
+            pass
+    return None
+
+def save_window_pos(x, y):
+    try:
+        return update_config({"window_pos": {"x": int(x), "y": int(y)}})
+    except Exception:
+        return False
+
+def _get_saved_range(k_min, k_max, d_min, d_max):
+    cfg = _load_config_ro()
+    if k_min in cfg or k_max in cfg:
+        return str(cfg.get(k_min) or "0").strip(), str(cfg.get(k_max) or "0").strip()
+    return str(int(d_min)), str(int(d_max))
+
+def _save_range(k_min, k_max, v_min, v_max, extra_pop=()):
+    upd = {k_min: str(v_min if v_min is not None else "").strip() or "0",
+           k_max: str(v_max if v_max is not None else "").strip() or "0"}
+    for ek in extra_pop:
+        upd[ek] = None
+    return update_config(upd)
+
+def get_saved_gap(): return _get_saved_range("gap_min_val", "gap_max_val", DEFAULT_GAP_MIN, DEFAULT_GAP_MAX)
+def save_gap(a, b): return _save_range("gap_min_val", "gap_max_val", a, b, ("gap_sec_min", "gap_sec_max", "gap_min", "gap_max"))
+def get_saved_play_duration(): return _get_saved_range("play_min", "play_max", DEFAULT_PLAY_MIN, DEFAULT_PLAY_MAX)
+def save_play_duration(a, b): return _save_range("play_min", "play_max", a, b)
+def get_saved_rest_duration(): return _get_saved_range("rest_min", "rest_max", DEFAULT_REST_MIN, DEFAULT_REST_MAX)
+def save_rest_duration(a, b): return _save_range("rest_min", "rest_max", a, b)
+def get_saved_custom_rounds():
+    raw = str(_load_config_ro().get("custom_rounds") or "").strip()
+    return raw if (raw.isdigit() and int(raw) >= 1) else ""
+def save_custom_rounds(val):
+    s = str(val or "").strip()
+    return update_config({"custom_rounds": str(int(s)) if (s.isdigit() and int(s) >= 1) else None})
 
 
-def get_saved_auto_claim_ach():
-    """读取本地保存的「自动领取成就奖励」开关（兼容旧调用，等价周成就）"""
-    return get_saved_auto_claim_week_ach()
-
-
-def save_auto_claim_ach(enabled):
-    """持久化「自动领取成就奖励」开关（兼容旧调用）"""
-    return save_auto_claim_week_ach(enabled)
-
-
-def get_saved_gap():
-    """读取本地保存的局间随机间隔 (gap_min, gap_max) 字符串（单位：分钟），无记录返回 ('1', '3')"""
-    cfg = load_config()
-    if "gap_min_val" in cfg or "gap_max_val" in cfg:
-        lo = str(cfg.get("gap_min_val") or "0").strip()
-        hi = str(cfg.get("gap_max_val") or "0").strip()
-        return lo, hi
-    return str(int(DEFAULT_GAP_MIN)), str(int(DEFAULT_GAP_MAX))
-
-
-def save_gap(gap_min, gap_max):
-    """持久化局间随机间隔（单位：分钟）"""
-    cfg = load_config()
-    lo = str(gap_min if gap_min is not None else "").strip()
-    hi = str(gap_max if gap_max is not None else "").strip()
-    cfg["gap_min_val"] = lo if lo else "0"
-    cfg["gap_max_val"] = hi if hi else "0"
-    cfg.pop("gap_sec_min", None)
-    cfg.pop("gap_sec_max", None)
-    cfg.pop("gap_min", None)
-    cfg.pop("gap_max", None)
-    return save_config(cfg)
-
-
-def _get_saved_range(key_min, key_max, def_min, def_max):
-    cfg = load_config()
-    if key_min in cfg or key_max in cfg:
-        lo = str(cfg.get(key_min) or "0").strip()
-        hi = str(cfg.get(key_max) or "0").strip()
-        return lo, hi
-    return str(int(def_min)), str(int(def_max))
-
-
-def _save_range(key_min, key_max, val_min, val_max):
-    cfg = load_config()
-    lo = str(val_min if val_min is not None else "").strip()
-    hi = str(val_max if val_max is not None else "").strip()
-    cfg[key_min] = lo if lo else "0"
-    cfg[key_max] = hi if hi else "0"
-    return save_config(cfg)
-
-
-def get_saved_play_duration():
-    """读取连续对局时长随机区间（单位：分钟），默认 ('40', '60')"""
-    return _get_saved_range("play_min", "play_max", DEFAULT_PLAY_MIN, DEFAULT_PLAY_MAX)
-
-
-def save_play_duration(play_min, play_max):
-    """持久化连续对局时长随机区间（单位：分钟）"""
-    return _save_range("play_min", "play_max", play_min, play_max)
-
-
-def get_saved_rest_duration():
-    """读取休息时长随机区间（单位：分钟），默认 ('5', '20')"""
-    return _get_saved_range("rest_min", "rest_max", DEFAULT_REST_MIN, DEFAULT_REST_MAX)
-
-
-def save_rest_duration(rest_min, rest_max):
-    """持久化休息时长随机区间（单位：分钟）"""
-    return _save_range("rest_min", "rest_max", rest_min, rest_max)
-
-
-def get_saved_round_mode():
-    """读取本地保存的局数模式（unlimited_free | custom），旧配置 unlimited_coin 自动迁移为 unlimited_free"""
-    val = str(load_config().get("round_mode") or "").strip()
-    return val if val in ("unlimited_free", "custom") else DEFAULT_ROUND_MODE
-
-
-def save_round_mode(mode):
-    """持久化局数模式"""
-    cfg = load_config()
-    cfg["round_mode"] = mode if mode in ("unlimited_free", "custom") else DEFAULT_ROUND_MODE
-    return save_config(cfg)
-
-
-def get_saved_theme_mode():
-    """读取本地保存的界面主题（dark | light）"""
-    val = str(load_config().get("theme") or "").strip()
-    return val if val in ("dark", "light") else DEFAULT_THEME_MODE
-
-
-def save_theme_mode(mode):
-    """持久化界面主题"""
-    cfg = load_config()
-    cfg["theme"] = mode if mode in ("dark", "light") else DEFAULT_THEME_MODE
-    return save_config(cfg)
-
-
+# ---------------- 头像缓存 ----------------
 def get_avatar_path(uid):
-    """返回本地已缓存的圆形头像 PNG 路径，不存在则返回 None"""
     uid_s = str(uid or "").strip()
     if not uid_s or uid_s == "default":
         return None
@@ -326,119 +309,36 @@ def get_avatar_path(uid):
     return p if os.path.isfile(p) else None
 
 
-def _save_circle_avatar_png(src_path, dst_path, size=38):
-    """使用 Windows GDI+ 将任意头像图片裁剪缩放为透明底圆形 PNG（零第三方依赖）"""
-    if sys.platform != "win32":
-        return False
-    import ctypes
-    gdip = ctypes.windll.gdiplus
-
-    class GdiplusStartupInput(ctypes.Structure):
-        _fields_ = [
-            ("GdiplusVersion", ctypes.c_uint32),
-            ("DebugEventCallback", ctypes.c_void_p),
-            ("SuppressBackgroundThread", ctypes.c_int),
-            ("SuppressExternalCodecs", ctypes.c_int),
-        ]
-
-    class GUID(ctypes.Structure):
-        _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16),
-                    ("Data3", ctypes.c_uint16), ("Data4", ctypes.c_uint8 * 8)]
-
-    png_clsid = GUID(0x557CF406, 0x1A04, 0x11D3, (ctypes.c_uint8 * 8)(0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E))
-    token = ctypes.c_ulonglong()
-    si = GdiplusStartupInput(1, None, 0, 0)
-    if gdip.GdiplusStartup(ctypes.byref(token), ctypes.byref(si), None) != 0:
-        return False
-    src_img = ctypes.c_void_p()
-    dst_bmp = ctypes.c_void_p()
-    gfx = ctypes.c_void_p()
-    path = ctypes.c_void_p()
-    try:
-        if gdip.GdipLoadImageFromFile(ctypes.c_wchar_p(src_path), ctypes.byref(src_img)) != 0:
-            return False
-        if gdip.GdipCreateBitmapFromScan0(size, size, 0, 0x26200A, None, ctypes.byref(dst_bmp)) != 0:
-            return False
-        if gdip.GdipGetImageGraphicsContext(dst_bmp, ctypes.byref(gfx)) != 0:
-            return False
-        gdip.GdipGraphicsClear(gfx, ctypes.c_uint32(0x00000000))
-        gdip.GdipSetSmoothingMode(gfx, 4)
-        gdip.GdipSetInterpolationMode(gfx, 7)
-        gdip.GdipCreatePath(0, ctypes.byref(path))
-        gdip.GdipAddPathEllipse(path, ctypes.c_float(0.5), ctypes.c_float(0.5),
-                                ctypes.c_float(size - 1.0), ctypes.c_float(size - 1.0))
-        gdip.GdipSetClipPath(gfx, path, 0)
-        gdip.GdipDrawImageRectI(gfx, src_img, 0, 0, size, size)
-        return gdip.GdipSaveImageToFile(dst_bmp, ctypes.c_wchar_p(dst_path), ctypes.byref(png_clsid), None) == 0
-    finally:
-        if path:
-            gdip.GdipDeletePath(path)
-        if gfx:
-            gdip.GdipDeleteGraphics(gfx)
-        if dst_bmp:
-            gdip.GdipDisposeImage(dst_bmp)
-        if src_img:
-            gdip.GdipDisposeImage(src_img)
-        gdip.GdiplusShutdown(token)
-
-
 def fetch_and_save_avatar(uid, avt_url):
-    """下载斗鱼用户头像并持久化为圆形 PNG 到 _cfg_attr("DATA_DIR", DATA_DIR)/avatars/<uid>.png"""
-    uid_s = str(uid or "").strip()
-    url_s = str(avt_url or "").strip()
+    uid_s, url_s = str(uid or "").strip(), str(avt_url or "").strip()
     if not uid_s or uid_s == "default" or not url_s.startswith("http"):
         return None
     try:
-        os.makedirs(_cfg_attr("AVATAR_DIR", AVATAR_DIR), exist_ok=True)
-        dst_png = os.path.join(_cfg_attr("AVATAR_DIR", AVATAR_DIR), f"{uid_s}.png")
-        url_tag = os.path.join(_cfg_attr("AVATAR_DIR", AVATAR_DIR), f"{uid_s}.url")
+        av_dir = _cfg_attr("AVATAR_DIR", AVATAR_DIR)
+        os.makedirs(av_dir, exist_ok=True)
+        dst_png = os.path.join(av_dir, f"{uid_s}.png")
+        url_tag = os.path.join(av_dir, f"{uid_s}.url")
         if os.path.isfile(dst_png) and os.path.isfile(url_tag):
             with open(url_tag, "r", encoding="utf-8") as uf:
                 if uf.read().strip() == url_s:
                     return dst_png
         import urllib.request
-        raw_path = os.path.join(_cfg_attr("AVATAR_DIR", AVATAR_DIR), f"{uid_s}.raw.jpg")
         req = urllib.request.Request(url_s, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=8) as resp, open(raw_path, "wb") as rf:
-            rf.write(resp.read())
-        tmp_png = os.path.join(_cfg_attr("AVATAR_DIR", AVATAR_DIR), f"{uid_s}.tmp.png")
-        if _save_circle_avatar_png(raw_path, tmp_png, size=38):
-            os.replace(tmp_png, dst_png)
-            with open(url_tag, "w", encoding="utf-8") as uf:
-                uf.write(url_s)
-        try:
-            os.remove(raw_path)
-        except Exception:
-            pass
-        if os.path.isfile(dst_png):
-            _notify_stats_changed()
-            return dst_png
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            raw_bytes = resp.read()
+        tmp_png = os.path.join(av_dir, f"{uid_s}.tmp.png")
+        with open(tmp_png, "wb") as wf:
+            wf.write(raw_bytes)
+        os.replace(tmp_png, dst_png)
+        with open(url_tag, "w", encoding="utf-8") as uf:
+            uf.write(url_s)
+        _notify_stats_changed()
+        return dst_png
     except Exception:
-        pass
-    return None
+        return None
 
 
-def get_saved_custom_rounds():
-    """读取本地保存的自定义局数（正整数；无记录或无效返回空串，由 UI 占位符回退为 1）"""
-    raw = str(load_config().get("custom_rounds") or "").strip()
-    return raw if (raw.isdigit() and int(raw) >= 1) else ""
-
-
-def save_custom_rounds(val):
-    """持久化自定义局数（正整数，空串表示清空并回退默认 1）"""
-    cfg = load_config()
-    s = str(val or "").strip()
-    if s.isdigit() and int(s) >= 1:
-        cfg["custom_rounds"] = str(int(s))
-    else:
-        cfg.pop("custom_rounds", None)
-    return save_config(cfg)
-
-
-# ---------------- 今日收益与对局数据统计（账号隔离 + 跨日重置） ----------------
-_STATS_SINKS = []
-
-
+# ---------------- 今日收益与对局数据统计（账号隔离 + 跨日重置 + 内存缓存） ----------------
 def add_stats_sink(fn):
     if fn not in _STATS_SINKS:
         _STATS_SINKS.append(fn)
@@ -452,29 +352,19 @@ def _notify_stats_changed():
             pass
 
 
-_STATS_LOCK = threading.RLock()
-
 REWARD_NAME_ALIASES = {
-    "金币": "骑士币",
-    "骑士币": "骑士币",
-    "英雄碎片": "英雄碎片",
-    "碎片": "英雄碎片",
-    "装备宝箱": "装备宝箱",
-    "宝箱": "装备宝箱",
-    "陪伴印章": "陪伴印章",
-    "印章": "陪伴印章",
+    "金币": "骑士币", "骑士币": "骑士币",
+    "英雄碎片": "英雄碎片", "碎片": "英雄碎片",
+    "装备宝箱": "装备宝箱", "宝箱": "装备宝箱",
+    "陪伴印章": "陪伴印章", "印章": "陪伴印章",
     "鱼丸": "鱼丸",
-    "个人额...": "个人额外亲密度buff",
-    "个人额…": "个人额外亲密度buff",
-    "个人额度": "个人额外亲密度buff",
-    "个人额外亲密度": "个人额外亲密度buff",
+    "个人额...": "个人额外亲密度buff", "个人额…": "个人额外亲密度buff",
+    "个人额度": "个人额外亲密度buff", "个人额外亲密度": "个人额外亲密度buff",
     "个人额外亲密度buff": "个人额外亲密度buff",
 }
 
 
 def _norm_reward_num(val):
-    """规范化奖励数量：排除布尔/NaN/Inf，整数保留 int，小数保留最多 2 位小数"""
-    import math
     if isinstance(val, bool) or val is None:
         return 0
     try:
@@ -484,59 +374,62 @@ def _norm_reward_num(val):
     if not math.isfinite(raw):
         return 0
     f = round(raw, 2)
-    if f <= 0:
-        return 0
-    return int(f) if f.is_integer() else f
+    return 0 if f <= 0 else (int(f) if f.is_integer() else f)
 
 
 def normalize_reward_name(name):
-    """奖励名称归一化：统一别名（如 金币 -> 骑士币）并清理多余空白"""
     s = str(name or "").strip()
-    if not s:
-        return ""
-    return REWARD_NAME_ALIASES.get(s, s)
+    return REWARD_NAME_ALIASES.get(s, s) if s else ""
 
 
 def _today_str():
     return datetime.datetime.now().strftime("%Y-%m-%d")
 
 
-def _load_stats_raw():
+def _load_stats_raw(for_write=False):
+    global _STATS_CACHE
+    path = _cfg_attr("STATS_FILE", STATS_FILE)
+    sig = _file_sig(path)
+    if sig is None:
+        _STATS_CACHE = None
+        return {"last_account": {"uid": "default", "nn": "未登录账号"}, "accounts": {}}
+    if _STATS_CACHE and _STATS_CACHE[:3] == sig:
+        return copy.deepcopy(_STATS_CACHE[3]) if for_write else _STATS_CACHE[3]
     try:
-        if os.path.isfile(_cfg_attr("STATS_FILE", STATS_FILE)):
-            with open(_cfg_attr("STATS_FILE", STATS_FILE), "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            _STATS_CACHE = (*sig, data)
+            return copy.deepcopy(data) if for_write else data
     except Exception:
         pass
+    _STATS_CACHE = None
     return {"last_account": {"uid": "default", "nn": "未登录账号"}, "accounts": {}}
 
 
 def _save_stats_raw(data):
-    try:
-        os.makedirs(_cfg_attr("DATA_DIR", DATA_DIR), exist_ok=True)
-        tmp_path = _cfg_attr("STATS_FILE", STATS_FILE) + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, _cfg_attr("STATS_FILE", STATS_FILE))
-        return True
-    except Exception:
+    global _STATS_CACHE
+    path = _cfg_attr("STATS_FILE", STATS_FILE)
+    if not _atomic_write_json(path, data):
         return False
+    sig = _file_sig(path)
+    _STATS_CACHE = (*sig, copy.deepcopy(data)) if sig else None
+    _STATS_VIEW_CACHE.clear()
+    return True
 
 
 def _ensure_today_account(data, uid, nn=""):
-    """确保指定账号处于今日统计周期；若跨日则归档旧数据并重置当日统计"""
     today = _cfg_attr("_today_str", _today_str)()
     uid_key = str(uid or "default").strip() or "default"
     accounts = data.setdefault("accounts", {})
     acc = accounts.get(uid_key)
+    dirty = False
     if acc and acc.get("date") != today:
-        # 跨日自动归档旧数据到 logs/stats_archive_<date>.jsonl
         try:
-            os.makedirs(_cfg_attr("LOGDIR", LOGDIR), exist_ok=True)
-            arc_file = os.path.join(_cfg_attr("LOGDIR", LOGDIR), "stats_archive_%s.jsonl" % acc.get("date", "old"))
-            with open(arc_file, "a", encoding="utf-8") as f:
+            logdir = _cfg_attr("LOGDIR", LOGDIR)
+            os.makedirs(logdir, exist_ok=True)
+            arc = os.path.join(logdir, "stats_archive_%s.jsonl" % acc.get("date", "old"))
+            with open(arc, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"uid": uid_key, **acc}, ensure_ascii=False) + "\n")
         except Exception:
             pass
@@ -549,98 +442,135 @@ def _ensure_today_account(data, uid, nn=""):
             "rewards_by_source": {"battle": {}, "daily_task": {}, "achievement": {}},
         }
         accounts[uid_key] = acc
-    elif nn:
+        dirty = True
+    elif nn and acc.get("nn") != nn:
         acc["nn"] = nn
-    return uid_key, acc
+        dirty = True
+    return uid_key, acc, dirty
 
 
 def set_current_account(uid, nn=""):
-    """更新当前登录账号信息并检查跨日状态"""
     uid_key = str(uid or "").strip()
     if not uid_key:
         return
     with _STATS_LOCK:
-        data = _load_stats_raw()
-        _, acc = _ensure_today_account(data, uid_key, nn=nn)
+        data = _load_stats_raw(for_write=True)
+        _, acc, _ = _ensure_today_account(data, uid_key, nn=nn)
         data["last_account"] = {"uid": uid_key, "nn": acc.get("nn") or uid_key}
         _save_stats_raw(data)
     _notify_stats_changed()
 
 
+def _merge_rewards(dst, src):
+    for k, v in (src or {}).items():
+        name, amt = normalize_reward_name(k), _norm_reward_num(v)
+        if name and amt > 0:
+            dst[name] = _norm_reward_num((dst.get(name, 0) or 0) + amt)
+
+
+def format_rewards(rewards_dict):
+    norm = {}
+    _merge_rewards(norm, rewards_dict)
+    items = [(k, _norm_reward_num(v)) for k, v in norm.items() if _norm_reward_num(v) > 0]
+    if not items:
+        return "无"
+    return ", ".join("%s ×%s" % (k, ("%d" % v if isinstance(v, int) else "%g" % v)) for k, v in items)
+
+
 def _build_stats_view(uid_key, acc, is_today=True):
     rbs = acc.get("rewards_by_source") or {}
-    battle_r = {}
-    daily_r = {}
-    ach_r = {}
-    _merge_rewards(battle_r, rbs.get("battle"))
-    _merge_rewards(daily_r, rbs.get("daily_task"))
-    _merge_rewards(ach_r, rbs.get("achievement"))
+    by_src = {}
     total_r = {}
-    for src_dict in (battle_r, daily_r, ach_r):
-        _merge_rewards(total_r, src_dict)
+    for sk in ("battle", "daily_task", "achievement"):
+        d = {}
+        _merge_rewards(d, rbs.get(sk))
+        by_src[sk] = d
+        _merge_rewards(total_r, d)
     norm_battles = []
     for b in (acc.get("battles") or []):
-        nb = dict(b)
         cr = {}
         _merge_rewards(cr, b.get("rewards"))
-        nb["rewards"] = cr
-        norm_battles.append(nb)
+        norm_battles.append({**b, "rewards": cr})
+    norm_claims = []
+    for c in (acc.get("claim_records") or []):
+        if not isinstance(c, dict):
+            continue
+        cr = {}
+        _merge_rewards(cr, c.get("rewards"))
+        if cr:
+            norm_claims.append({
+                "time": str(c.get("time") or "-"),
+                "source": str(c.get("source") or "daily_task"),
+                "trigger": str(c.get("trigger") or "自动领奖"),
+                "rewards": cr,
+            })
     return {
-        "uid": uid_key,
-        "nn": acc.get("nn") or uid_key,
-        "date": acc.get("date"),
-        "is_today": bool(is_today),
-        "battle_count": len(norm_battles),
-        "battles": norm_battles,
-        "rewards_total": total_r,
-        "rewards_by_source": {
-            "battle": battle_r,
-            "daily_task": daily_r,
-            "achievement": ach_r,
-        },
+        "uid": uid_key, "nn": acc.get("nn") or uid_key, "date": acc.get("date"),
+        "is_today": bool(is_today), "battle_count": len(norm_battles),
+        "battles": norm_battles, "claim_records": norm_claims,
+        "rewards_total": total_r, "rewards_by_source": by_src,
     }
 
 
+def _resolve_uid_nn(data, uid):
+    last_acc = data.get("last_account") or {}
+    uid_key = str(uid or last_acc.get("uid") or "default")
+    nn = last_acc.get("nn") or ("未登录账号" if uid_key == "default" else uid_key)
+    return uid_key, nn
+
+
 def get_current_account_stats(uid=None):
-    """获取当前（或指定）账号的今日完整统计数据，自动处理跨日重置"""
     with _STATS_LOCK:
-        data = _load_stats_raw()
-        last_acc = data.get("last_account") or {}
-        uid_key = str(uid or last_acc.get("uid") or "default")
-        nn = last_acc.get("nn") or ("未登录账号" if uid_key == "default" else uid_key)
-        uid_key, acc = _ensure_today_account(data, uid_key, nn=nn)
-        _save_stats_raw(data)
-        return _build_stats_view(uid_key, acc, is_today=True)
+        today = _cfg_attr("_today_str", _today_str)()
+        path = _cfg_attr("STATS_FILE", STATS_FILE)
+        sig = _file_sig(path)
+        data = _load_stats_raw(for_write=False)
+        uid_key, nn = _resolve_uid_nn(data, uid)
+        vk = (sig, uid_key, today)
+        if sig is not None and vk in _STATS_VIEW_CACHE:
+            return _STATS_VIEW_CACHE[vk]
+        acc = (data.get("accounts") or {}).get(uid_key)
+        if acc and acc.get("date") == today and (not nn or acc.get("nn") == nn):
+            view = _build_stats_view(uid_key, acc, is_today=True)
+            if sig is not None:
+                _STATS_VIEW_CACHE[vk] = view
+            return view
+        data = _load_stats_raw(for_write=True)
+        uid_key, acc, dirty = _ensure_today_account(data, uid_key, nn=nn)
+        if dirty:
+            _save_stats_raw(data)
+            sig = _file_sig(path)
+        view = _build_stats_view(uid_key, acc, is_today=True)
+        if sig is not None:
+            _STATS_VIEW_CACHE[(sig, uid_key, today)] = view
+        return view
 
 
 def get_available_stats_dates(uid=None):
-    """获取当前（或指定）账号可查看的统计日期列表（按倒序排列，始终包含今日）"""
     today = _cfg_attr("_today_str", _today_str)()
     dates = {today}
     with _STATS_LOCK:
-        data = _load_stats_raw()
-        last_acc = data.get("last_account") or {}
-        uid_key = str(uid or last_acc.get("uid") or "default")
-        nn = last_acc.get("nn") or ("未登录账号" if uid_key == "default" else uid_key)
-        uid_key, _ = _ensure_today_account(data, uid_key, nn=nn)
-        _save_stats_raw(data)
+        data = _load_stats_raw(for_write=False)
+        uid_key, nn = _resolve_uid_nn(data, uid)
+        acc = (data.get("accounts") or {}).get(uid_key)
+        if acc and acc.get("date") != today:
+            data = _load_stats_raw(for_write=True)
+            _, _, dirty = _ensure_today_account(data, uid_key, nn=nn)
+            if dirty:
+                _save_stats_raw(data)
+        logdir = _cfg_attr("LOGDIR", LOGDIR)
         try:
-            if os.path.isdir(_cfg_attr("LOGDIR", LOGDIR)):
-                for fn in os.listdir(_cfg_attr("LOGDIR", LOGDIR)):
+            if os.path.isdir(logdir):
+                for fn in os.listdir(logdir):
                     m = re.match(r"^stats_archive_(\d{4}-\d{2}-\d{2})\.jsonl$", fn)
                     if not m:
                         continue
-                    d_str = m.group(1)
-                    p = os.path.join(_cfg_attr("LOGDIR", LOGDIR), fn)
                     try:
-                        with open(p, "r", encoding="utf-8") as f:
+                        with open(os.path.join(logdir, fn), "r", encoding="utf-8") as f:
                             for line in f:
                                 line = line.strip()
-                                if not line:
-                                    continue
-                                rec = json.loads(line)
-                                if str(rec.get("uid") or "default") == uid_key:
-                                    dates.add(d_str)
+                                if line and str(json.loads(line).get("uid") or "default") == uid_key:
+                                    dates.add(m.group(1))
                                     break
                     except Exception:
                         continue
@@ -650,26 +580,19 @@ def get_available_stats_dates(uid=None):
 
 
 def get_account_stats_by_date(date_str=None, uid=None):
-    """按日期获取统计数据；若为今日或空则实时返回当日统计，否则从归档读取并合并"""
     today = _cfg_attr("_today_str", _today_str)()
     d_str = str(date_str or "").strip() or today
     if d_str == today:
         return get_current_account_stats(uid=uid)
     with _STATS_LOCK:
-        data = _load_stats_raw()
-        last_acc = data.get("last_account") or {}
-        uid_key = str(uid or last_acc.get("uid") or "default")
-        nn = last_acc.get("nn") or ("未登录账号" if uid_key == "default" else uid_key)
-        merged_acc = {
-            "date": d_str,
-            "nn": nn,
-            "battles": [],
-            "rewards_by_source": {"battle": {}, "daily_task": {}, "achievement": {}},
-        }
-        arc_file = os.path.join(_cfg_attr("LOGDIR", LOGDIR), "stats_archive_%s.jsonl" % d_str)
-        if os.path.isfile(arc_file):
+        data = _load_stats_raw(for_write=False)
+        uid_key, nn = _resolve_uid_nn(data, uid)
+        merged = {"date": d_str, "nn": nn, "battles": [], "claim_records": [],
+                  "rewards_by_source": {"battle": {}, "daily_task": {}, "achievement": {}}}
+        arc = os.path.join(_cfg_attr("LOGDIR", LOGDIR), "stats_archive_%s.jsonl" % d_str)
+        if os.path.isfile(arc):
             try:
-                with open(arc_file, "r", encoding="utf-8") as f:
+                with open(arc, "r", encoding="utf-8") as f:
                     for line in f:
                         line = line.strip()
                         if not line:
@@ -678,72 +601,127 @@ def get_account_stats_by_date(date_str=None, uid=None):
                         if str(rec.get("uid") or "default") != uid_key:
                             continue
                         if rec.get("nn"):
-                            merged_acc["nn"] = rec.get("nn")
-                        merged_acc["battles"].extend(rec.get("battles") or [])
+                            merged["nn"] = rec["nn"]
+                        merged["battles"].extend(rec.get("battles") or [])
+                        merged["claim_records"].extend(rec.get("claim_records") or [])
                         rbs = rec.get("rewards_by_source") or {}
-                        for src_k in ("battle", "daily_task", "achievement"):
-                            _merge_rewards(merged_acc["rewards_by_source"][src_k], rbs.get(src_k))
+                        for sk in ("battle", "daily_task", "achievement"):
+                            _merge_rewards(merged["rewards_by_source"][sk], rbs.get(sk))
             except Exception:
                 pass
-        return _build_stats_view(uid_key, merged_acc, is_today=False)
-
-
-def _merge_rewards(dst, src):
-    for k, v in (src or {}).items():
-        name = normalize_reward_name(k)
-        try:
-            amt = _norm_reward_num(v)
-        except Exception:
-            continue
-        if name and amt > 0:
-            dst[name] = _norm_reward_num((dst.get(name, 0) or 0) + amt)
-
-
-def format_rewards(rewards_dict):
-    """将奖励字典格式化为可读字符串，如 '骑士币 ×500, 个人额外亲密度 ×0.4'"""
-    norm = {}
-    _merge_rewards(norm, rewards_dict)
-    items = [(k, _norm_reward_num(v)) for k, v in norm.items() if _norm_reward_num(v) > 0]
-    if not items:
-        return "无"
-    return ", ".join("%s ×%s" % (k, ("%d" % v if isinstance(v, int) else "%g" % v)) for k, v in items)
+        return _build_stats_view(uid_key, merged, is_today=False)
 
 
 def record_battle_stats(uid, nn, start_ts, duration_sec, config_label, rewards=None, victory=False):
-    """Hook A：记录单局对局明细并累加对局结算奖励"""
     with _STATS_LOCK:
-        data = _load_stats_raw()
-        uid_key, acc = _ensure_today_account(data, uid or (data.get("last_account") or {}).get("uid"), nn=nn)
+        data = _load_stats_raw(for_write=True)
+        uid_key, acc, _ = _ensure_today_account(data, uid or (data.get("last_account") or {}).get("uid"), nn=nn)
         if uid_key != "default":
             data["last_account"] = {"uid": uid_key, "nn": acc.get("nn") or uid_key}
-        clean_rewards = {}
-        _merge_rewards(clean_rewards, rewards)
-        start_str = datetime.datetime.fromtimestamp(start_ts).strftime("%H:%M:%S")
+        clean = {}
+        _merge_rewards(clean, rewards)
         acc.setdefault("battles", []).append({
-            "start_time": start_str,
+            "start_time": datetime.datetime.fromtimestamp(start_ts).strftime("%H:%M:%S"),
             "duration_sec": max(0, int(round(duration_sec))),
             "config": str(config_label or "默认配置"),
-            "rewards": clean_rewards,
-            "victory": bool(victory),
+            "rewards": clean, "victory": bool(victory),
         })
-        rbs = acc.setdefault("rewards_by_source", {"battle": {}, "daily_task": {}, "achievement": {}})
-        _merge_rewards(rbs.setdefault("battle", {}), clean_rewards)
+        _merge_rewards(acc.setdefault("rewards_by_source", {"battle": {}, "daily_task": {}, "achievement": {}}).setdefault("battle", {}), clean)
         _save_stats_raw(data)
     _notify_stats_changed()
 
 
-def record_source_rewards(uid, nn, source, rewards):
-    """Hook B/C：累加每日任务(daily_task)或图鉴(achievement)来源的奖励"""
+def record_source_rewards(uid, nn, source, rewards, trigger=None):
     if source not in ("battle", "daily_task", "achievement") or not rewards:
         return
     with _STATS_LOCK:
-        data = _load_stats_raw()
-        uid_key, acc = _ensure_today_account(data, uid or (data.get("last_account") or {}).get("uid"), nn=nn)
+        data = _load_stats_raw(for_write=True)
+        uid_key, acc, _ = _ensure_today_account(data, uid or (data.get("last_account") or {}).get("uid"), nn=nn)
         if uid_key != "default":
             data["last_account"] = {"uid": uid_key, "nn": acc.get("nn") or uid_key}
-        rbs = acc.setdefault("rewards_by_source", {"battle": {}, "daily_task": {}, "achievement": {}})
-        _merge_rewards(rbs.setdefault(source, {}), rewards)
+        clean = {}
+        _merge_rewards(clean, rewards)
+        _merge_rewards(acc.setdefault("rewards_by_source", {"battle": {}, "daily_task": {}, "achievement": {}}).setdefault(source, {}), clean)
+        if source in ("daily_task", "achievement") and clean:
+            acc.setdefault("claim_records", []).append({
+                "time": datetime.datetime.now().strftime("%H:%M:%S"),
+                "source": source, "trigger": str(trigger or "自动领奖"), "rewards": clean,
+            })
         _save_stats_raw(data)
     _notify_stats_changed()
 
 
+def get_saved_stamp_balance(uid=None):
+    with _STATS_LOCK:
+        data = _load_stats_raw(for_write=False)
+        uid_key = str(uid or (data.get("last_account") or {}).get("uid") or "").strip()
+        if not uid_key or uid_key == "default":
+            return None
+        rec = (data.get("stamp_balances") or {}).get(uid_key)
+        if not isinstance(rec, dict) or rec.get("count") is None:
+            return None
+        try:
+            return {"count": int(rec["count"]), "updated_at": str(rec.get("updated_at") or "")}
+        except Exception:
+            return None
+
+
+def save_stamp_balance(uid, count, notify=True):
+    uid_key = str(uid or "").strip()
+    if not uid_key or uid_key == "default" or count is None:
+        return
+    try:
+        cnt_val = max(0, int(count))
+    except Exception:
+        return
+    with _STATS_LOCK:
+        data = _load_stats_raw(for_write=True)
+        data.setdefault("stamp_balances", {})[uid_key] = {
+            "count": cnt_val,
+            "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        _save_stats_raw(data)
+    if notify:
+        _notify_stats_changed()
+
+
+def _cookie_cache_file():
+    return os.path.join(_cfg_attr("LOGDIR", LOGDIR), ".douyu_cookies.json")
+
+
+def get_saved_douyu_cookie(uid=None):
+    uid_key = str(uid or "").strip()
+    if not uid_key or uid_key == "default":
+        with _STATS_LOCK:
+            uid_key = str((_load_stats_raw(for_write=False).get("last_account") or {}).get("uid") or "").strip()
+    if not uid_key or uid_key == "default":
+        return ""
+    p = _cookie_cache_file()
+    try:
+        if os.path.isfile(p):
+            with open(p, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                return str(raw.get(uid_key) or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def save_douyu_cookie(uid, cookie_header):
+    uid_key, ck = str(uid or "").strip(), str(cookie_header or "").strip()
+    if not uid_key or uid_key == "default" or not ck:
+        return
+    p = _cookie_cache_file()
+    raw = {}
+    try:
+        if os.path.isfile(p):
+            with open(p, "r", encoding="utf-8") as f:
+                old = json.load(f)
+            if isinstance(old, dict):
+                raw = old
+    except Exception:
+        pass
+    if raw.get(uid_key) != ck:
+        raw[uid_key] = ck
+        _atomic_write_json(p, raw, indent=None)

@@ -30,7 +30,7 @@ import shutil
 import argparse
 import datetime
 import tempfile
-from playwright.sync_api import sync_playwright, TimeoutError as PWTimeoutError
+from cdp_browser import sync_playwright, CDPTimeoutError as PWTimeoutError
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 IS_FROZEN = getattr(sys, "frozen", False)          # PyInstaller 打包后为 True
@@ -50,97 +50,42 @@ def _writable(d):
 
 # 数据目录：优先放到 exe 旁边（便于查看 logs / 迁移 chrome_profile），
 # 不可写时（如装在 Program Files）回退到 %LOCALAPPDATA%\MagicKnight
-DATA_DIR = APP_DIR if _writable(APP_DIR) else os.path.join(
-    os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "MagicKnight")
+_FALLBACK_DATA = (
+    os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "MagicKnight")
+    if sys.platform == "win32"
+    else os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "MagicKnight")
+)
+DATA_DIR = APP_DIR if _writable(APP_DIR) else _FALLBACK_DATA
 PROFILE = os.path.join(DATA_DIR, "chrome_profile")
 LOGDIR = os.path.join(DATA_DIR, "logs")
 
 
-import threading
-_DRIVER_LOCK = threading.Lock()
-
-
 def ensure_playwright_driver():
-    """打包版首次启动时按需解压 LZMA 压缩的 Playwright 驱动至 DATA_DIR/_pw_driver"""
-    if not IS_FROZEN:
-        return
-    meipass = getattr(sys, "_MEIPASS", None)
-    if not meipass:
-        return
-    arc_path = os.path.join(meipass, "driver.tar.xz")
-    if not os.path.isfile(arc_path):
-        return
-
-    import tarfile
-    import lzma
-    import playwright._impl._driver as pw_drv
-    import playwright._impl.transport as pw_tr
-
-    with _DRIVER_LOCK:
-        cur_tag = "%d" % os.path.getsize(arc_path)
-        drv_dir = os.path.join(DATA_DIR, "_pw_driver_%s" % cur_tag)
-        node_exe = os.path.join(drv_dir, "node.exe")
-        cli_js = os.path.join(drv_dir, "package", "cli.js")
-        tag_file = os.path.join(drv_dir, ".ready_tag")
-
-        ready = (
-            os.path.isfile(node_exe)
-            and os.path.isfile(cli_js)
-            and os.path.isfile(tag_file)
-        )
-        if not ready:
-            tmp_dir = os.path.join(DATA_DIR, "_pw_driver_tmp_%d" % os.getpid())
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            os.makedirs(tmp_dir, exist_ok=True)
-            with lzma.open(arc_path, "rb") as xf:
-                with tarfile.open(fileobj=xf, mode="r:*") as tf:
-                    tf.extractall(tmp_dir)
-            with open(os.path.join(tmp_dir, ".ready_tag"), "w", encoding="utf-8") as tf:
-                tf.write(cur_tag)
-            try:
-                if os.path.isdir(drv_dir):
-                    shutil.rmtree(drv_dir, ignore_errors=True)
-                os.replace(tmp_dir, drv_dir)
-            except OSError:
-                os.makedirs(drv_dir, exist_ok=True)
-                shutil.copytree(tmp_dir, drv_dir, dirs_exist_ok=True)
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-
-        os.environ["PLAYWRIGHT_NODEJS_PATH"] = node_exe
-        pw_drv.compute_driver_executable = lambda: (node_exe, cli_js)
-        pw_tr.compute_driver_executable = lambda: (node_exe, cli_js)
+    """纯 Python CDP 引擎无需解压外部 Node.js/Playwright 驱动"""
+    return
 from storage import (  # noqa: F401
-    CONFIG_FILE, STATS_FILE, AVATAR_DIR,
-    DEFAULT_RID, DEFAULT_GLOBAL_STRATEGY, DEFAULT_SKILL_STRATEGY, DEFAULT_HERO_STRATEGY,
-    DEFAULT_COMBAT_MODE, DEFAULT_AUTO_CLAIM_DAILY, DEFAULT_AUTO_CLAIM_WEEK_ACH,
-    DEFAULT_AUTO_CLAIM_PERM_ACH, DEFAULT_AUTO_CLAIM_ACH, DEFAULT_HEADLESS_MODE, DEFAULT_ROUND_MODE,
-    DEFAULT_CUSTOM_ROUNDS, DEFAULT_GAP_MIN, DEFAULT_GAP_MAX, DEFAULT_PLAY_MIN,
-    DEFAULT_PLAY_MAX, DEFAULT_REST_MIN, DEFAULT_REST_MAX, DEFAULT_THEME_MODE,
-    _STATS_LOCK, REWARD_NAME_ALIASES, _norm_reward_num, normalize_reward_name,
-    _today_str, _load_stats_raw, _save_stats_raw,
-    _ensure_today_account, _merge_rewards, format_rewards,
-    load_config, save_config,
-    get_saved_rid, save_rid,
-    get_saved_skill_strategy, save_skill_strategy,
-    get_saved_global_strategy, save_global_strategy,
-    get_saved_hero_strategy, save_hero_strategy,
-    get_saved_combat_mode, save_combat_mode,
-    get_saved_auto_claim_daily, save_auto_claim_daily,
-    get_saved_auto_claim_week_ach, save_auto_claim_week_ach,
-    get_saved_auto_claim_perm_ach, save_auto_claim_perm_ach,
-    get_saved_headless_mode, save_headless_mode,
-    get_saved_auto_claim_ach, save_auto_claim_ach,
-    get_saved_gap, save_gap, _get_saved_range, _save_range,
-    get_saved_play_duration, save_play_duration,
-    get_saved_rest_duration, save_rest_duration,
-    get_saved_round_mode, save_round_mode,
-    get_saved_custom_rounds, save_custom_rounds,
-    get_saved_theme_mode, save_theme_mode,
-    get_avatar_path, fetch_and_save_avatar,
-    add_stats_sink, _notify_stats_changed, set_current_account,
-    _build_stats_view, get_current_account_stats,
-    get_available_stats_dates, get_account_stats_by_date,
-    record_battle_stats, record_source_rewards,
+    CONFIG_FILE, STATS_FILE, AVATAR_DIR, DEFAULT_RID, DEFAULT_GLOBAL_STRATEGY, DEFAULT_SKILL_STRATEGY,
+    DEFAULT_HERO_STRATEGY, DEFAULT_COMBAT_MODE, DEFAULT_AUTO_CLAIM_DAILY, DEFAULT_AUTO_CLAIM_WEEK_ACH,
+    DEFAULT_AUTO_CLAIM_PERM_ACH, DEFAULT_AUTO_CLAIM_ACH, DEFAULT_HEADLESS_MODE, DEFAULT_SHOW_HEADER_STAMP,
+    DEFAULT_MINIMIZE_TO_TRAY, DEFAULT_NOTIFY_ON_STOP, DEFAULT_AUTO_SCHEDULE_ENABLED, DEFAULT_ROUND_MODE,
+    DEFAULT_CUSTOM_ROUNDS, DEFAULT_GAP_MIN, DEFAULT_GAP_MAX, DEFAULT_PLAY_MIN, DEFAULT_PLAY_MAX,
+    DEFAULT_REST_MIN, DEFAULT_REST_MAX, DEFAULT_THEME_MODE, DEFAULT_STAMP_LIMIT_ENABLED, DEFAULT_STAMP_LIMIT_THRESHOLD,
+    _STATS_LOCK, REWARD_NAME_ALIASES, _norm_reward_num, normalize_reward_name, _today_str, _load_stats_raw,
+    _save_stats_raw, _ensure_today_account, _merge_rewards, format_rewards, load_config, save_config, update_config,
+    get_saved_rid, save_rid, get_saved_skill_strategy, save_skill_strategy, get_saved_global_strategy, save_global_strategy,
+    get_saved_hero_strategy, save_hero_strategy, get_saved_combat_mode, save_combat_mode,
+    get_saved_auto_claim_daily, save_auto_claim_daily, get_saved_auto_claim_week_ach, save_auto_claim_week_ach,
+    get_saved_auto_claim_perm_ach, save_auto_claim_perm_ach, get_saved_auto_claim_ach, save_auto_claim_ach,
+    get_saved_headless_mode, save_headless_mode, get_saved_show_header_stamp, save_show_header_stamp,
+    get_saved_minimize_to_tray, save_minimize_to_tray, get_saved_notify_on_stop, save_notify_on_stop,
+    get_saved_auto_schedule_enabled, save_auto_schedule_enabled, get_saved_gap, save_gap, _get_saved_range, _save_range,
+    get_saved_play_duration, save_play_duration, get_saved_rest_duration, save_rest_duration,
+    get_saved_round_mode, save_round_mode, get_saved_custom_rounds, save_custom_rounds, get_saved_theme_mode, save_theme_mode,
+    get_saved_stamp_limit_enabled, save_stamp_limit_enabled, get_saved_stamp_limit_threshold, save_stamp_limit_threshold,
+    get_saved_window_pos, save_window_pos, get_avatar_path, fetch_and_save_avatar, add_stats_sink, _notify_stats_changed,
+    set_current_account, _build_stats_view, get_current_account_stats, get_available_stats_dates,
+    get_account_stats_by_date, record_battle_stats, record_source_rewards, get_saved_stamp_balance, save_stamp_balance,
+    get_saved_douyu_cookie, save_douyu_cookie,
 )
 
 
@@ -256,8 +201,15 @@ def chrome_candidates():
             continue
         add(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"), 0)
         add(os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"), 0)
-    for name in ("chrome", "msedge"):
-        add(shutil.which(name), 0)
+    if sys.platform == "win32":
+        for name in ("chrome", "msedge"):
+            add(shutil.which(name), 0)
+    else:
+        for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable"):
+            add(shutil.which(name), 0)
+        for p in ("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium",
+                  "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge"):
+            add(p, 0)
 
     out = []
     for exe, prio in raw:
@@ -313,50 +265,14 @@ def canvas_ratio_to_px(page, x_ratio, y_ratio, selector="canvas"):
     return round(px, 1), round(py, 1)
 
 
-def click_canvas_ratio(page, x_ratio, y_ratio, selector="canvas"):
-    """基于游戏 <canvas> boundingBox() 相对比例执行桌面端鼠标点击。"""
-    px, py = canvas_ratio_to_px(page, x_ratio, y_ratio, selector=selector)
-    page.mouse.click(px, py)
-    return px, py
-
-
-def drag_canvas_ratio(page, x1_ratio, y1_ratio, x2_ratio, y2_ratio, steps=12, selector="canvas"):
-    """基于游戏 <canvas> boundingBox() 相对比例执行桌面端鼠标拖拽/滑动。"""
-    x1, y1 = canvas_ratio_to_px(page, x1_ratio, y1_ratio, selector=selector)
-    x2, y2 = canvas_ratio_to_px(page, x2_ratio, y2_ratio, selector=selector)
-    page.mouse.move(x1, y1)
-    page.mouse.down()
-    page.mouse.move(x2, y2, steps=max(2, int(steps)))
-    page.mouse.up()
-    return (x1, y1), (x2, y2)
-
-
 def fit_desktop_viewport(page):
     """消除桌面端窄窗口下多余的横向滚动条，并返回页面与 Canvas 布局校验信息。"""
     try:
-        return page.evaluate("""() => {
-          const styleId = '__mk_desktop_fit__';
-          let st = document.getElementById(styleId);
-          if (!st) {
-            st = document.createElement('style');
-            st.id = styleId;
-            st.textContent = [
-              'html, body { margin: 0 !important; padding: 0 !important;',
-              '  width: 100% !important; max-width: 100% !important;',
-              '  overflow-x: hidden !important; }',
-            ].join('\\n');
-            (document.head || document.documentElement).appendChild(st);
-          }
-          const c = document.querySelector('canvas');
-          const r = c ? c.getBoundingClientRect() : null;
-          return {
-            innerWidth: window.innerWidth,
-            innerHeight: window.innerHeight,
-            scrollWidth: document.documentElement.scrollWidth,
-            dpr: window.devicePixelRatio,
-            canvas: r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null,
-          };
-        }""")
+        return page.evaluate("""() => { const styleId = '__mk_desktop_fit__'; let st = document.getElementById(styleId); if (!st) { st = document.createElement('style'); st.id = styleId; st.textContent = [
+'html, body { margin: 0 !important; padding: 0 !important;', '  width: 100% !important; max-width: 100% !important;', '  overflow-x: hidden !important; }', ].join('\\n');
+(document.head || document.documentElement).appendChild(st); } const c = document.querySelector('canvas'); const r = c ? c.getBoundingClientRect() : null; return { innerWidth: window.innerWidth,
+innerHeight: window.innerHeight, scrollWidth: document.documentElement.scrollWidth, dpr: window.devicePixelRatio,
+canvas: r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null, }; }""")
     except Exception:
         return None
 
@@ -396,25 +312,15 @@ def launch_persistent(pw, user_data_dir, headless=False, viewport=DESKTOP_VIEWPO
                     args.append("--force-device-scale-factor=%s" % device_scale_factor)
                 if window_size:
                     args.append("--window-size=%d,%d" % (int(window_size[0]), int(window_size[1])))
-                ctx_kw = dict(
-                    user_data_dir=user_data_dir,
+                vp = None if (no_viewport and not headless) else {"width": int(viewport[0]), "height": int(viewport[1])}
+                ctx = pw.launch_persistent_context(
                     executable_path=exe,
+                    user_data_dir=user_data_dir,
                     headless=headless,
-                    is_mobile=False,
+                    viewport=vp,
+                    device_scale_factor=device_scale_factor,
                     args=args,
-                    ignore_default_args=[
-                        "--enable-automation",
-                        "--start-maximized",
-                        "--no-sandbox",
-                        "--enable-unsafe-swiftshader",
-                    ],
                 )
-                if no_viewport and not headless:
-                    ctx_kw["no_viewport"] = True
-                else:
-                    ctx_kw["viewport"] = {"width": int(viewport[0]), "height": int(viewport[1])}
-                    ctx_kw["device_scale_factor"] = device_scale_factor
-                ctx = pw.chromium.launch_persistent_context(**ctx_kw)
                 return ctx, exe
             except Exception as e:
                 errs.append("%s -> %s" % (os.path.basename(exe), str(e).split("\n")[0][:90]))
@@ -439,308 +345,64 @@ MAX_PASSIVE_NUM = 2      # 被动技能槽上限
 #   1) 找 800 内最近的掉落物(dropProp)作为目标，全力奔袭
 #   2) 仅被贴身(<150)或近(<330)敌人威胁时叠加逃逸向量，避免撞怪掉血
 #   3) 升级/其它弹窗打开（游戏暂停）时停走
-MOVE_BOT_JS = r"""
-(opt) => {
-  if (window.__BOT__) clearInterval(window.__BOT__);
-  const G = window.__BOT_STATE = {dir:{x:0,y:0}, smooth:{x:0,y:0}, battles:0, notes:[],
-                                  bprev:{}, bullets:[], lastBulletScan:0,
-                                  god: !!(opt && opt.god)};
-  const find = (pred) => { const r=[]; const w=n=>{ if(!n||!n.components) return;
-      for(const c of n.components) if(pred(c)) r.push(c);
-      for(const ch of (n.children||[])) w(ch); };
-    const s=cc.director.getScene(); if(s) w(s); return r; };
-  const getFight = () => find(c=>c.__classname__==='fight')[0] || null;
-  window.__BOT_HELPERS = {find, getFight};
-
-  const SKIP_CLS = {'enemy':1, 'player':1, 'fight':1, 'dropProp':1,
-                    'gameAnimation':1, 'animExt':1, 'colliderExt':1, 'rvo':1};
-  const RE_CHEST  = /box|chest/i;
-  const RE_MAGNET = /pickup|magnet/i;
-  const RE_HEAL   = /healpotion|heal_potion/i;
-  const RE_RARE   = /firejet|fire_jet|chip|buff/i;
-
-  window.__BOT__ = setInterval(() => {
-    try {
-      const f = getFight(); if (!f) { G.dir.x=0; G.dir.y=0; G.smooth.x=0; G.smooth.y=0; G.fight=false; return; }
-      G.fight = true;
-      const now = Date.now();
-      const pp = f.player.node.worldPosition;
-      const pUid2 = f.player.uid;
-      const scanBullets = !G.god && (now - G.lastBulletScan > 100 || !G.bullets);
-      if (scanBullets) G.lastBulletScan = now;
-
-      // 单次场景树遍历：同步收集弹窗状态、存活敌人、掉落物（非无敌/限伤模式才扫描弹道）
-      let popOpen = false;
-      const enemies = [];
-      const drops = [];
-      const nextBullets = scanBullets ? [] : null;
-      const seenCls = G.threatSeen = G.threatSeen || {};
-
-      (function scanScene(n){
-        if (!n) return;
-        if (n.name === 'popupParent') {
-          for (const c of (n.children || [])) {
-            if (c.activeInHierarchy && c.name !== 'mask') { popOpen = true; break; }
-          }
-          return;
-        }
-        const comps = n.components;
-        if (comps) {
-          for (const c of comps) {
-            const cls = c.__classname__;
-            if (!cls) continue;
-            if (cls === 'enemy') {
-              if (c.isInit && n.activeInHierarchy
-                  && !(c.state && c.state.lose)
-                  && !(c.data && typeof c.data.HP === 'number' && c.data.HP <= 0)) {
-                enemies.push(c);
-              }
-            } else if (cls === 'dropProp') {
-              if (c.isInit !== false) drops.push(c);
-            } else if (scanBullets && !SKIP_CLS[cls] && c.roleUid && c.roleUid !== pUid2 && n.activeInHierarchy) {
-              seenCls[cls] = (seenCls[cls] || 0) + 1;
-              const q = n.worldPosition;
-              nextBullets.push({uid:c.roleUid, cls:cls, x:q.x, y:q.y, node:n});
-            }
-          }
-        }
-        const chs = n.children;
-        if (chs) for (const ch of chs) scanScene(ch);
-      })(cc.director.getScene());
-
-      if (nextBullets) G.bullets = nextBullets;
-      if (G.god) { G.bullets = []; G.threats = []; G.bprev = {}; }
-      G.evBullets = G.bullets.length;
-
-      const isBossLike = (e) => (e.data && (e.data.bossLevel || 0) > 0)
-                                || e.isChallengeBoss || !!e.finalBossDash;
-
-      // ---- 敌方伤害弹道（仅普通躲避模式计算）----
-      let bx=0, by=0, bThreat=0;
-      if (!G.god) {
-        const prevMap = G.bprev;
-        G.threats = [];
-        for (const b of G.bullets) {
-          const dx = b.x-pp.x, dy = b.y-pp.y, d = Math.hypot(dx,dy)||1;
-          const pr = prevMap[b.uid];
-          let vx=0, vy=0;
-          if (pr) { vx = (b.x-pr.x)/0.10; vy = (b.y-pr.y)/0.10; }
-          G.threats.push({cls:b.cls, x:Math.round(b.x), y:Math.round(b.y),
-                          vx:Math.round(vx), vy:Math.round(vy), d:Math.round(d)});
-          if (d > 300) continue;
-          const closing = (vx*dx + vy*dy)/d > 40 || !pr;
-          if (!closing) continue;
-          const w = (300-d)/300;
-          const len = Math.hypot(vx,vy)||1;
-          let tx=-vy/len, ty=vx/len;
-          if (tx*dx + ty*dy < 0) { tx=-tx; ty=-ty; }
-          bx += tx * w * w * 2.6; by += ty * w * w * 2.6;
-          if (d < 260) bThreat = Math.max(bThreat, (260-d)/260);
-        }
-        G.bprev = {};
-        for (const b of G.bullets) G.bprev[b.uid] = {x:b.x, y:b.y};
-      }
-
-      // ---- 敌人统计与本体排斥 ----
-      let ex=0, ey=0, nearEnemy=1e9;
-      const elites = [];
-      for (const e of enemies) {
-        const p = e.node.worldPosition;
-        const dx=pp.x-p.x, dy=pp.y-p.y, d=Math.hypot(dx,dy)||1;
-        if (d < nearEnemy) nearEnemy = d;
-        const isBoss = isBossLike(e);
-        const isChal = e.isChallengeBoss;
-        if (isBoss) elites.push(e);
-        if (G.god) continue;
-        let k=0;
-        if (isChal && d < 520) { k = 3.2 * (520-d)/520; }
-        else if (!isBoss && d < 90) { k = 0.9 * (90-d)/90; }
-        else continue;
-        ex += dx/d*k; ey += dy/d*k;
-      }
-
-      // ---- 掉落目标（宝箱 > 磁铁 > 稀有buff > 经验/金币；全类接入卡住拉黑）----
-      const dropTypes = G.dropTypes = G.dropTypes || {};
-      const DZ = 40;
-      const nearMap = G.nearMap = G.nearMap || {};
-      const skipMap = G.skipMap = G.skipMap || {};
-      const reachable = (type, x, y, d) => {
-        const k = type + ':' + Math.round(x/60) + ',' + Math.round(y/60);
-        if (skipMap[k] && now < skipMap[k]) return false;
-        if (d > 70) { delete nearMap[k]; return true; }
-        const s = nearMap[k] || (nearMap[k] = now);
-        if (now - s > 900) { skipMap[k] = now + 3000; delete nearMap[k]; return false; }
-        return true;
-      };
-      let cd=1e9, cx=0, cy=0;                 // 宝箱
-      let md=1e9, mx=0, my=0;                 // 磁铁（全屏吸经验，高优）
-      let rd=1e9, rx=0, ry=0;                 // 其他稀有 buff（火喷/碎片等）
-      let ggD=1e9, ggx=0, ggy=0;              // 经验/金币
-      for (const dr of drops) {
-        const p=dr.node.worldPosition;
-        const ddx=p.x-pp.x, ddy=p.y-pp.y, d=Math.hypot(ddx,ddy);
-        const t = String(dr.type || (dr.node && dr.node.name) || '?');
-        dropTypes[t] = (dropTypes[t]||0) + 1;
-        if (!(d > DZ)) continue;
-        const ux = ddx/d, uy = ddy/d;
-        if (RE_CHEST.test(t)) {
-          if (reachable('chest', p.x, p.y, d) && d < cd) { cd=d; cx=ux; cy=uy; }
-        } else if (RE_MAGNET.test(t)) {
-          if (reachable('magnet', p.x, p.y, d) && d < md) { md=d; mx=ux; my=uy; }
-        } else if (RE_HEAL.test(t)) {
-          if (!G.god && reachable('heal', p.x, p.y, d) && d < rd) { rd=d; rx=ux; ry=uy; }
-        } else if (RE_RARE.test(t)) {
-          if (reachable('rare', p.x, p.y, d) && d < rd) { rd=d; rx=ux; ry=uy; }
-        } else {
-          if (reachable('exp', p.x, p.y, d) && d < ggD) { ggD=d; ggx=ux; ggy=uy; }
-        }
-      }
-      G.chest = cd < 1e9 ? Math.round(cd) : 0;
-      G.rare  = Math.min(md, rd) < 1e9 ? Math.round(Math.min(md, rd)) : 0;
-      G.buff  = G.rare;
-      G.nearestDrop = ggD < 1e9 ? Math.round(ggD) : 0;
-      if (Object.keys(skipMap).length > 300) {
-        for (const k in skipMap) if (skipMap[k] < now) delete skipMap[k];
-      }
-      const hasChest = cd < 1e9, hasMagnet = md < 1e9, hasRare = rd < 1e9, hasExp = ggD < 1e9;
-      const near = (d) => Math.min(1, d / 160);
-      const goalDir = (type, ux, uy, d) => {
-        const gx0 = pp.x + ux*d, gy0 = pp.y + uy*d;
-        const prev = G.goal;
-        let g;
-        if (prev && prev.type === type && now < prev.until
-            && Math.hypot(prev.x - gx0, prev.y - gy0) < 240) g = prev;
-        else { g = {type: type, x: gx0, y: gy0, until: now + 800}; G.goal = g; }
-        const vx = g.x - pp.x, vy = g.y - pp.y, vd = Math.hypot(vx, vy) || 1;
-        return {ux: vx/vd, uy: vy/vd, d: vd};
-      };
-
-      // ---- 精英猎杀向量（普通模式）----
-      let mdx=0, mdy=0, eliteMode=false, eliteD=1e9;
-      if (!G.god && elites.length && !popOpen) {
-        let e0=null, ed=1e9;
-        for (const e of elites) {
-          const p=e.node.worldPosition;
-          const d=Math.hypot(p.x-pp.x, p.y-pp.y)||1;
-          if (d<ed) { ed=d; e0=p; }
-        }
-        if (e0) {
-          eliteMode = true; eliteD = ed;
-          const rx=pp.x-e0.x, ry=pp.y-e0.y;
-          const rd0=Math.hypot(rx,ry)||1;
-          const ux=rx/rd0, uy=ry/rd0;
-          const tx=-uy, tyy=ux;
-          if (ed > 300)      { mdx = -ux*1.6 + tx*0.8; mdy = -uy*1.6 + tyy*0.8; }
-          else if (ed < 170) { mdx = ux*1.8 + tx*0.6;  mdy = uy*1.8 + tyy*0.6; }
-          else               { mdx = tx*2.0 - ux*0.25; mdy = tyy*2.0 - uy*0.25; }
-          if (bThreat > 0.42 || nearEnemy < 120) { mdx *= 0.3; mdy *= 0.3; }
-        }
-      }
-      G.eliteMode = eliteMode; G.eliteD = Math.round(eliteD);
-
-      let dx=0, dy=0, closeDropD=1e9;
-      if (popOpen) {
-        dx=0; dy=0;
-      } else if (G.god) {
-        // ---- 限伤/无敌模式：流畅环绕 Boss + 分级顺路拾取（不拉偏 Boss 射程）----
-        let bx2=0, by2=0, bd=1e9, bosses=0;
-        for (const e of elites) {
-          bosses++;
-          const p = e.node.worldPosition;
-          const d = Math.hypot(p.x-pp.x, p.y-pp.y)||1;
-          if (d < bd) { bd = d; bx2 = p.x; by2 = p.y; }
-        }
-        G.bosses = bosses; G.bossD = bd < 1e9 ? Math.round(bd) : 0;
-        G.elites = bosses;
-        if (bosses) {
-          const rx = pp.x-bx2, ry = pp.y-by2, rd0 = Math.hypot(rx,ry)||1;
-          const ux = rx/rd0, uy = ry/rd0;
-          if (bd > 240)      { dx = -ux*1.8 - uy*0.9; dy = -uy*1.8 + ux*0.9; }
-          else if (bd < 130) { dx =  ux*1.3 - uy*0.7; dy =  uy*1.3 + ux*0.7; }
-          else               { dx = -uy*1.6 - ux*0.2; dy =  ux*1.6 - uy*0.2; }
-        }
-        const gW = bosses ? 1.0 : 2.8;
-        let hunt = 'idle';
-        if (hasChest) {
-          const g = goalDir('chest', cx, cy, cd), k = 2.6*near(g.d);
-          dx += g.ux*k; dy += g.uy*k; hunt = 'chest'; closeDropD = g.d;
-        } else if (hasMagnet && md < 2200) {
-          const g = goalDir('magnet', mx, my, md), k = (bosses ? 2.0 : 2.8)*near(g.d);
-          dx += g.ux*k; dy += g.uy*k; hunt = 'magnet'; closeDropD = g.d;
-        } else if (hasRare && rd < (bosses ? 800 : 1600)) {
-          const g = goalDir('rare', rx, ry, rd), k = gW*near(g.d);
-          dx += g.ux*k; dy += g.uy*k; hunt = 'rare'; closeDropD = g.d;
-        } else if (hasExp && ggD < (bosses ? 500 : 4000)) {
-          const g = goalDir('exp', ggx, ggy, ggD), k = (bosses ? 0.8 : 2.8)*near(g.d);
-          dx += g.ux*k; dy += g.uy*k; hunt = 'exp'; closeDropD = g.d;
-        }
-        if (bosses) hunt = 'boss+' + hunt;
-        G.hunt = {enemies: enemies.length, nearest: Math.round(nearEnemy),
-                  bosses: bosses, bossD: G.bossD,
-                  chest: G.chest, rare: G.rare, exp: G.nearestDrop, target: hunt};
-      } else if (bThreat > 0.42) {
-        dx = bx*1.1 + ex*0.3; dy = by*1.1 + ey*0.3;
-      } else if (eliteMode) {
-        dx = mdx + ex*0.2 + bx*0.3; dy = mdy + ey*0.2 + by*0.3;
-      } else if (hasChest) {
-        const g = goalDir('chest', cx, cy, cd); closeDropD = g.d;
-        dx = g.ux*3.0*near(g.d) + ex*0.3; dy = g.uy*3.0*near(g.d) + ey*0.3;
-      } else if (hasMagnet && md < 2000) {
-        const g = goalDir('magnet', mx, my, md); closeDropD = g.d;
-        dx = g.ux*2.9*near(g.d) + ex*0.3 + bx*0.4;
-        dy = g.uy*2.9*near(g.d) + ey*0.3 + by*0.4;
-      } else if (hasRare && rd < 1600) {
-        const g = goalDir('rare', rx, ry, rd); closeDropD = g.d;
-        dx = g.ux*2.6*near(g.d) + ex*0.3 + bx*0.5;
-        dy = g.uy*2.6*near(g.d) + ey*0.3 + by*0.5;
-      } else if (hasExp && ggD < 1100) {
-        const g = goalDir('exp', ggx, ggy, ggD); closeDropD = g.d;
-        dx = g.ux*2.8*near(g.d) + ex*0.3 + bx*0.4;
-        dy = g.uy*2.8*near(g.d) + ey*0.3 + by*0.4;
-      } else {
-        dx = ex + bx; dy = ey + by;
-      }
-
-      // ---- 类真人摇杆平滑（EMA 惯性转向 + 近点柔和收速，彻底消除原地抽搐）----
-      const m = Math.hypot(dx, dy);
-      if (m > 0.001 && !popOpen) {
-        const tx = dx / m, ty = dy / m;
-        // 紧急避弹时响应更快(alpha=0.65)，日常走位平滑转向(alpha=0.38)
-        const alpha = (!G.god && bThreat > 0.42) ? 0.65 : 0.38;
-        const sx = G.smooth.x * (1 - alpha) + tx * alpha;
-        const sy = G.smooth.y * (1 - alpha) + ty * alpha;
-        const sm = Math.hypot(sx, sy);
-        if (sm > 0.001) {
-          G.smooth.x = sx / sm;
-          G.smooth.y = sy / sm;
-        } else {
-          G.smooth.x = tx;
-          G.smooth.y = ty;
-        }
-        // 仅追逐贴身掉落且无Boss/紧急弹幕时按距离柔和减速，防止冲过头折返
-        let speedScale = 1.0;
-        if (!G.bosses && bThreat <= 0.42 && closeDropD < 100) {
-          speedScale = Math.max(0.35, Math.min(1.0, closeDropD / 95));
-        }
-        G.dir.x = G.smooth.x * speedScale;
-        G.dir.y = G.smooth.y * speedScale;
-      } else {
-        G.smooth.x *= 0.5;
-        G.smooth.y *= 0.5;
-        if (Math.hypot(G.smooth.x, G.smooth.y) < 0.05) { G.smooth.x = 0; G.smooth.y = 0; }
-        G.dir.x = 0;
-        G.dir.y = 0;
-      }
-      if (f.keyboardInput) { f.keyboardInput.dir.x=G.dir.x; f.keyboardInput.dir.y=G.dir.y; }
-      G.enemies=enemies.length; G.nearest=Math.round(nearEnemy);
-      G.minute=f.minute;
-      G.battleId=f.launchData && f.launchData.battleId;
-      G.leftReviveNum=f.launchData && f.launchData.leftReviveNum;
-    } catch(e) { G.err=String(e).slice(0,120); }
-  }, 60);
-  return 'ok';
-}
-"""
+MOVE_BOT_JS = r"""(opt) => { if (window.__BOT__) clearInterval(window.__BOT__); const G = window.__BOT_STATE = {dir:{x:0,y:0}, smooth:{x:0,y:0}, battles:0, notes:[], bprev:{}, bullets:[], lastBulletScan:0, god: !!(opt && opt.god)};
+const find = (pred) => { const r=[]; const w=n=>{ if(!n||!n.components) return; for(const c of n.components) if(pred(c)) r.push(c); for(const ch of (n.children||[])) w(ch); };
+const s=cc.director.getScene(); if(s) w(s); return r; }; const getFight = () => find(c=>c.__classname__==='fight')[0] || null; window.__BOT_HELPERS = {find, getFight};
+const SKIP_CLS = {'enemy':1, 'player':1, 'fight':1, 'dropProp':1, 'gameAnimation':1, 'animExt':1, 'colliderExt':1, 'rvo':1}; const RE_CHEST  = /box|chest/i; const RE_MAGNET = /pickup|magnet/i;
+const RE_HEAL   = /healpotion|heal_potion/i; const RE_RARE   = /firejet|fire_jet|chip|buff/i; window.__BOT__ = setInterval(() => { try {
+const f = getFight(); if (!f) { G.dir.x=0; G.dir.y=0; G.smooth.x=0; G.smooth.y=0; G.fight=false; return; } G.fight = true; const now = Date.now(); const pp = f.player.node.worldPosition; const pUid2 = f.player.uid;
+const scanBullets = !G.god && (now - G.lastBulletScan > 100 || !G.bullets); if (scanBullets) G.lastBulletScan = now; let popOpen = false; const enemies = []; const drops = []; const nextBullets = scanBullets ? [] : null;
+const seenCls = G.threatSeen = G.threatSeen || {}; (function scanScene(n){ if (!n) return; if (n.name === 'popupParent') { for (const c of (n.children || [])) {
+if (c.activeInHierarchy && c.name !== 'mask') { popOpen = true; break; } } return; } const comps = n.components; if (comps) { for (const c of comps) { const cls = c.__classname__; if (!cls) continue;
+if (cls === 'enemy') { if (c.isInit && n.activeInHierarchy
+&& !(c.state && c.state.lose)
+&& !(c.data && typeof c.data.HP === 'number' && c.data.HP <= 0)) { enemies.push(c); } } else if (cls === 'dropProp') { if (c.isInit !== false) drops.push(c);
+} else if (scanBullets && !SKIP_CLS[cls] && c.roleUid && c.roleUid !== pUid2 && n.activeInHierarchy) { seenCls[cls] = (seenCls[cls] || 0) + 1; const q = n.worldPosition;
+nextBullets.push({uid:c.roleUid, cls:cls, x:q.x, y:q.y, node:n}); } } } const chs = n.children; if (chs) for (const ch of chs) scanScene(ch); })(cc.director.getScene()); if (nextBullets) G.bullets = nextBullets;
+if (G.god) { G.bullets = []; G.threats = []; G.bprev = {}; } G.evBullets = G.bullets.length; const isBossLike = (e) => (e.data && (e.data.bossLevel || 0) > 0)
+|| e.isChallengeBoss || !!e.finalBossDash; let bx=0, by=0, bThreat=0; if (!G.god) { const prevMap = G.bprev; G.threats = []; for (const b of G.bullets) { const dx = b.x-pp.x, dy = b.y-pp.y, d = Math.hypot(dx,dy)||1;
+const pr = prevMap[b.uid]; let vx=0, vy=0; if (pr) { vx = (b.x-pr.x)/0.10; vy = (b.y-pr.y)/0.10; } G.threats.push({cls:b.cls, x:Math.round(b.x), y:Math.round(b.y), vx:Math.round(vx), vy:Math.round(vy), d:Math.round(d)});
+if (d > 300) continue; const closing = (vx*dx + vy*dy)/d > 40 || !pr; if (!closing) continue; const w = (300-d)/300; const len = Math.hypot(vx,vy)||1; let tx=-vy/len, ty=vx/len; if (tx*dx + ty*dy < 0) { tx=-tx; ty=-ty; }
+bx += tx * w * w * 2.6; by += ty * w * w * 2.6; if (d < 260) bThreat = Math.max(bThreat, (260-d)/260); } G.bprev = {}; for (const b of G.bullets) G.bprev[b.uid] = {x:b.x, y:b.y}; } let ex=0, ey=0, nearEnemy=1e9;
+const elites = []; for (const e of enemies) { const p = e.node.worldPosition; const dx=pp.x-p.x, dy=pp.y-p.y, d=Math.hypot(dx,dy)||1; if (d < nearEnemy) nearEnemy = d; const isBoss = isBossLike(e);
+const isChal = e.isChallengeBoss; if (isBoss) elites.push(e); if (G.god) continue; let k=0; if (isChal && d < 520) { k = 3.2 * (520-d)/520; } else if (!isBoss && d < 90) { k = 0.9 * (90-d)/90; } else continue;
+ex += dx/d*k; ey += dy/d*k; } const dropTypes = G.dropTypes = G.dropTypes || {}; const DZ = 40; const nearMap = G.nearMap = G.nearMap || {}; const skipMap = G.skipMap = G.skipMap || {};
+const reachable = (type, x, y, d) => { const k = type + ':' + Math.round(x/60) + ',' + Math.round(y/60); if (skipMap[k] && now < skipMap[k]) return false; if (d > 70) { delete nearMap[k]; return true; }
+const s = nearMap[k] || (nearMap[k] = now); if (now - s > 900) { skipMap[k] = now + 3000; delete nearMap[k]; return false; } return true; }; let cd=1e9, cx=0, cy=0;                 // 宝箱
+let md=1e9, mx=0, my=0;                 // 磁铁（全屏吸经验，高优）
+let rd=1e9, rx=0, ry=0;                 // 其他稀有 buff（火喷/碎片等）
+let ggD=1e9, ggx=0, ggy=0;              // 经验/金币
+for (const dr of drops) { const p=dr.node.worldPosition; const ddx=p.x-pp.x, ddy=p.y-pp.y, d=Math.hypot(ddx,ddy); const t = String(dr.type || (dr.node && dr.node.name) || '?'); dropTypes[t] = (dropTypes[t]||0) + 1;
+if (!(d > DZ)) continue; const ux = ddx/d, uy = ddy/d; if (RE_CHEST.test(t)) { if (reachable('chest', p.x, p.y, d) && d < cd) { cd=d; cx=ux; cy=uy; } } else if (RE_MAGNET.test(t)) {
+if (reachable('magnet', p.x, p.y, d) && d < md) { md=d; mx=ux; my=uy; } } else if (RE_HEAL.test(t)) { if (!G.god && reachable('heal', p.x, p.y, d) && d < rd) { rd=d; rx=ux; ry=uy; } } else if (RE_RARE.test(t)) {
+if (reachable('rare', p.x, p.y, d) && d < rd) { rd=d; rx=ux; ry=uy; } } else { if (reachable('exp', p.x, p.y, d) && d < ggD) { ggD=d; ggx=ux; ggy=uy; } } } G.chest = cd < 1e9 ? Math.round(cd) : 0;
+G.rare  = Math.min(md, rd) < 1e9 ? Math.round(Math.min(md, rd)) : 0; G.buff  = G.rare; G.nearestDrop = ggD < 1e9 ? Math.round(ggD) : 0; if (Object.keys(skipMap).length > 300) {
+for (const k in skipMap) if (skipMap[k] < now) delete skipMap[k]; } const hasChest = cd < 1e9, hasMagnet = md < 1e9, hasRare = rd < 1e9, hasExp = ggD < 1e9; const near = (d) => Math.min(1, d / 160);
+const goalDir = (type, ux, uy, d) => { const gx0 = pp.x + ux*d, gy0 = pp.y + uy*d; const prev = G.goal; let g; if (prev && prev.type === type && now < prev.until
+&& Math.hypot(prev.x - gx0, prev.y - gy0) < 240) g = prev; else { g = {type: type, x: gx0, y: gy0, until: now + 800}; G.goal = g; } const vx = g.x - pp.x, vy = g.y - pp.y, vd = Math.hypot(vx, vy) || 1;
+return {ux: vx/vd, uy: vy/vd, d: vd}; }; let mdx=0, mdy=0, eliteMode=false, eliteD=1e9; if (!G.god && elites.length && !popOpen) { let e0=null, ed=1e9; for (const e of elites) { const p=e.node.worldPosition;
+const d=Math.hypot(p.x-pp.x, p.y-pp.y)||1; if (d<ed) { ed=d; e0=p; } } if (e0) { eliteMode = true; eliteD = ed; const rx=pp.x-e0.x, ry=pp.y-e0.y; const rd0=Math.hypot(rx,ry)||1; const ux=rx/rd0, uy=ry/rd0;
+const tx=-uy, tyy=ux; if (ed > 300)      { mdx = -ux*1.6 + tx*0.8; mdy = -uy*1.6 + tyy*0.8; } else if (ed < 170) { mdx = ux*1.8 + tx*0.6;  mdy = uy*1.8 + tyy*0.6; }
+else               { mdx = tx*2.0 - ux*0.25; mdy = tyy*2.0 - uy*0.25; } if (bThreat > 0.42 || nearEnemy < 120) { mdx *= 0.3; mdy *= 0.3; } } } G.eliteMode = eliteMode; G.eliteD = Math.round(eliteD);
+let dx=0, dy=0, closeDropD=1e9; if (popOpen) { dx=0; dy=0; } else if (G.god) { let bx2=0, by2=0, bd=1e9, bosses=0; for (const e of elites) { bosses++; const p = e.node.worldPosition;
+const d = Math.hypot(p.x-pp.x, p.y-pp.y)||1; if (d < bd) { bd = d; bx2 = p.x; by2 = p.y; } } G.bosses = bosses; G.bossD = bd < 1e9 ? Math.round(bd) : 0; G.elites = bosses; if (bosses) {
+const rx = pp.x-bx2, ry = pp.y-by2, rd0 = Math.hypot(rx,ry)||1; const ux = rx/rd0, uy = ry/rd0; if (bd > 240)      { dx = -ux*1.8 - uy*0.9; dy = -uy*1.8 + ux*0.9; }
+else if (bd < 130) { dx =  ux*1.3 - uy*0.7; dy =  uy*1.3 + ux*0.7; } else               { dx = -uy*1.6 - ux*0.2; dy =  ux*1.6 - uy*0.2; } } const gW = bosses ? 1.0 : 2.8; let hunt = 'idle'; if (hasChest) {
+const g = goalDir('chest', cx, cy, cd), k = 2.6*near(g.d); dx += g.ux*k; dy += g.uy*k; hunt = 'chest'; closeDropD = g.d; } else if (hasMagnet && md < 2200) {
+const g = goalDir('magnet', mx, my, md), k = (bosses ? 2.0 : 2.8)*near(g.d); dx += g.ux*k; dy += g.uy*k; hunt = 'magnet'; closeDropD = g.d; } else if (hasRare && rd < (bosses ? 800 : 1600)) {
+const g = goalDir('rare', rx, ry, rd), k = gW*near(g.d); dx += g.ux*k; dy += g.uy*k; hunt = 'rare'; closeDropD = g.d; } else if (hasExp && ggD < (bosses ? 500 : 4000)) {
+const g = goalDir('exp', ggx, ggy, ggD), k = (bosses ? 0.8 : 2.8)*near(g.d); dx += g.ux*k; dy += g.uy*k; hunt = 'exp'; closeDropD = g.d; } if (bosses) hunt = 'boss+' + hunt;
+G.hunt = {enemies: enemies.length, nearest: Math.round(nearEnemy), bosses: bosses, bossD: G.bossD, chest: G.chest, rare: G.rare, exp: G.nearestDrop, target: hunt}; } else if (bThreat > 0.42) {
+dx = bx*1.1 + ex*0.3; dy = by*1.1 + ey*0.3; } else if (eliteMode) { dx = mdx + ex*0.2 + bx*0.3; dy = mdy + ey*0.2 + by*0.3; } else if (hasChest) { const g = goalDir('chest', cx, cy, cd); closeDropD = g.d;
+dx = g.ux*3.0*near(g.d) + ex*0.3; dy = g.uy*3.0*near(g.d) + ey*0.3; } else if (hasMagnet && md < 2000) { const g = goalDir('magnet', mx, my, md); closeDropD = g.d; dx = g.ux*2.9*near(g.d) + ex*0.3 + bx*0.4;
+dy = g.uy*2.9*near(g.d) + ey*0.3 + by*0.4; } else if (hasRare && rd < 1600) { const g = goalDir('rare', rx, ry, rd); closeDropD = g.d; dx = g.ux*2.6*near(g.d) + ex*0.3 + bx*0.5; dy = g.uy*2.6*near(g.d) + ey*0.3 + by*0.5;
+} else if (hasExp && ggD < 1100) { const g = goalDir('exp', ggx, ggy, ggD); closeDropD = g.d; dx = g.ux*2.8*near(g.d) + ex*0.3 + bx*0.4; dy = g.uy*2.8*near(g.d) + ey*0.3 + by*0.4; } else { dx = ex + bx; dy = ey + by; }
+const m = Math.hypot(dx, dy); if (m > 0.001 && !popOpen) { const tx = dx / m, ty = dy / m; const alpha = (!G.god && bThreat > 0.42) ? 0.65 : 0.38; const sx = G.smooth.x * (1 - alpha) + tx * alpha;
+const sy = G.smooth.y * (1 - alpha) + ty * alpha; const sm = Math.hypot(sx, sy); if (sm > 0.001) { G.smooth.x = sx / sm; G.smooth.y = sy / sm; } else { G.smooth.x = tx; G.smooth.y = ty; } let speedScale = 1.0;
+if (!G.bosses && bThreat <= 0.42 && closeDropD < 100) { speedScale = Math.max(0.35, Math.min(1.0, closeDropD / 95)); } G.dir.x = G.smooth.x * speedScale; G.dir.y = G.smooth.y * speedScale; } else { G.smooth.x *= 0.5;
+G.smooth.y *= 0.5; if (Math.hypot(G.smooth.x, G.smooth.y) < 0.05) { G.smooth.x = 0; G.smooth.y = 0; } G.dir.x = 0; G.dir.y = 0; } if (f.keyboardInput) { f.keyboardInput.dir.x=G.dir.x; f.keyboardInput.dir.y=G.dir.y; }
+G.enemies=enemies.length; G.nearest=Math.round(nearEnemy); G.minute=f.minute; G.battleId=f.launchData && f.launchData.battleId; G.leftReviveNum=f.launchData && f.launchData.leftReviveNum;
+} catch(e) { G.err=String(e).slice(0,120); } }, 60); return 'ok'; }"""
 
 # ---------------- 注入的无敌模式 ----------------
 # 机制（2026-09-09 逆向 player 原型链源码确认）：
@@ -785,413 +447,125 @@ GOD_MODE_JS = r"""
 #   mode 省略时函数内部按阵营推断：this.group === target.group ? '+' : '-'。
 #   伤害调用不传 value（默认 0），真实伤害在函数内部按 ATK/hurtPercent 算 ——
 #   因此拦到伤害调用后直接塞一个 value（>0 会跳过内部 ATK 计算），即可精确控制伤害量。
-LIMIT_DAMAGE_JS = r"""
-(opt) => {
-  const o = opt || {};
-  const LO = 0.05, HI = 0.10, REFILL_BELOW = 0.20;
-  const S = window.__LIMIT_DMG = window.__LIMIT_DMG ||
-    {on: false, hits: 0, refills: 0, minRatio: 1, player: null, log: [], err: null};
-  if (o.on === false) { S.on = false; S.player = null; return 'off'; }
-  S.on = true;
-  let fc = null;
-  const w = n => { if (fc || !n) return;
-    for (const c of (n.components || [])) if (c.__classname__ === 'fight') { fc = c; return; }
-    for (const ch of (n.children || [])) w(ch); };
-  const sc = cc.director.getScene(); if (sc) w(sc);
-  if (!fc || !fc.player) return 'no player';
-  S.player = fc.player;
-  // ⚠️ setHP 由**攻击方**调用（敌人打玩家 = enemy.setHP(player)），而玩家/敌人/精英/Boss
-  //    可能来自**不同的类**（各自原型上都有一份 setHP）。所以扫描整个场景，
-  //    把每个「真正持有 setHP 的原型」都打上补丁（用 window.__LIMIT_PROTOS 记住已打的，避免重复）。
-  const seen = window.__LIMIT_PROTOS = window.__LIMIT_PROTOS || [];
-  let patched = 0;
-  const scan = n => {
-    if (!n) return;
-    for (const c of (n.components || [])) {
-      if (!c || typeof c.setHP !== 'function') continue;
-      let pr = Object.getPrototypeOf(c), d = 0;
-      while (pr && d < 6) {
-        if (Object.prototype.hasOwnProperty.call(pr, 'setHP')) break;
-        pr = Object.getPrototypeOf(pr); d++;
-      }
-      if (!pr || seen.indexOf(pr) >= 0) continue;
-      seen.push(pr);
-      const orig = pr.setHP;
-      pr.setHP = function (target, e, i) {
-        const st = window.__LIMIT_DMG;
-        const self = st && st.on ? st.player : null;
-        if (self && target === self && self.state && !self.state.lose
-            && self.data && self.data.default) {
-          let mode = i;
-          if (!mode) mode = (this.group === target.group) ? '+' : '-';
-          if (mode === '-') {
-            const max = self.data.default.HP;
-            if (max > 0) {
-              const dmg = max * (LO + Math.random() * (HI - LO));
-              st.hits++;
-              if (st.log.length < 60)
-                st.log.push({t: Date.now(), dmg: Math.round(dmg), hp0: Math.round(self.data.HP)});
-              const r = orig.call(this, target, Object.assign({}, e, {value: dmg}), '-');
-              const ratio = self.data.HP / max;
-              if (ratio < st.minRatio) st.minRatio = ratio;
-              if (ratio < REFILL_BELOW) {
-                orig.call(this, target, {value: max}, '+');   // 低于 20% 立刻回满
-                st.refills++;
-              }
-              return r;
-            }
-          }
-        }
-        return orig.apply(this, arguments);
-      };
-      patched++;
-    }
-    for (const ch of (n.children || [])) scan(ch);
-  };
-  scan(cc.director.getScene());
-  S.protos = seen.length;
-  S.playerCls = fc.player.__classname__ || '?';
-  return patched ? ('patched+' + patched) : 'on';
-}
-"""
+LIMIT_DAMAGE_JS = r"""(opt) => { const o = opt || {}; const LO = 0.05, HI = 0.10, REFILL_BELOW = 0.20; const S = window.__LIMIT_DMG = window.__LIMIT_DMG ||
+{on: false, hits: 0, refills: 0, minRatio: 1, player: null, log: [], err: null}; if (o.on === false) { S.on = false; S.player = null; return 'off'; } S.on = true; let fc = null; const w = n => { if (fc || !n) return;
+for (const c of (n.components || [])) if (c.__classname__ === 'fight') { fc = c; return; } for (const ch of (n.children || [])) w(ch); }; const sc = cc.director.getScene(); if (sc) w(sc);
+if (!fc || !fc.player) return 'no player'; S.player = fc.player; const seen = window.__LIMIT_PROTOS = window.__LIMIT_PROTOS || []; let patched = 0; const scan = n => { if (!n) return;
+for (const c of (n.components || [])) { if (!c || typeof c.setHP !== 'function') continue; let pr = Object.getPrototypeOf(c), d = 0; while (pr && d < 6) { if (Object.prototype.hasOwnProperty.call(pr, 'setHP')) break;
+pr = Object.getPrototypeOf(pr); d++; } if (!pr || seen.indexOf(pr) >= 0) continue; seen.push(pr); const orig = pr.setHP; pr.setHP = function (target, e, i) { const st = window.__LIMIT_DMG;
+const self = st && st.on ? st.player : null; if (self && target === self && self.state && !self.state.lose
+&& self.data && self.data.default) { let mode = i; if (!mode) mode = (this.group === target.group) ? '+' : '-'; if (mode === '-') { const max = self.data.default.HP; if (max > 0) {
+const dmg = max * (LO + Math.random() * (HI - LO)); st.hits++; if (st.log.length < 60)
+st.log.push({t: Date.now(), dmg: Math.round(dmg), hp0: Math.round(self.data.HP)}); const r = orig.call(this, target, Object.assign({}, e, {value: dmg}), '-'); const ratio = self.data.HP / max;
+if (ratio < st.minRatio) st.minRatio = ratio; if (ratio < REFILL_BELOW) { orig.call(this, target, {value: max}, '+');   // 低于 20% 立刻回满
+st.refills++; } return r; } } } return orig.apply(this, arguments); }; patched++; } for (const ch of (n.children || [])) scan(ch); }; scan(cc.director.getScene()); S.protos = seen.length;
+S.playerCls = fc.player.__classname__ || '?'; return patched ? ('patched+' + patched) : 'on'; }"""
 
 # 停服/活动公告浮层：它是**外层 H5 的 HTML 弹窗**（不是 Cocos 节点！），
 # 所以 popupParent 那套完全看不到它 —— 它会盖住画布，导致「开始游戏」点不动、卡住不开下一把。
-JS_NOTICE_INFO = r"""
-() => {
-  const c = document.querySelector('div[class*="index-module_container"]');
-  if (!c) return null;
-  const t = (c.innerText || '');
-  if (!/公告|停服|升级维护|亲爱的玩家/.test(t)) return null;
-  const b = c.querySelector('button[class*="index-module_close"]');
-  return {len: t.length, hasClose: !!b, head: t.slice(0, 60)};
-}
-"""
+JS_NOTICE_INFO = r"""() => { const c = document.querySelector('div[class*="index-module_container"]'); if (!c) return null; const t = (c.innerText || ''); if (!/公告|停服|升级维护|亲爱的玩家/.test(t)) return null;
+const b = c.querySelector('button[class*="index-module_close"]'); return {len: t.length, hasClose: !!b, head: t.slice(0, 60)}; }"""
 
-JS_CLOSE_NOTICE = r"""
-() => {
-  // 类名带构建 hash，用子串匹配；先找公告容器内的关闭按钮
-  const c = document.querySelector('div[class*="index-module_container"]');
-  if (c) {
-    const b = c.querySelector('button[class*="index-module_close"]')
-           || [...c.querySelectorAll('button,div,span,i,a')].find(e => {
-                const t = (e.innerText || '').trim();
-                return t === '关闭' || /^[×✕✖]$/.test(t); });
-    if (b) { try { b.click(); } catch (e) {} return 'clicked'; }
-  }
-  // 兜底：任何文字为「关闭」/× 的小按钮
-  for (const b of document.querySelectorAll('button,div,span,i,a')) {
-    const t = (b.innerText || '').trim();
-    if (t !== '关闭' && !/^[×✕✖]$/.test(t)) continue;
-    const r = b.getBoundingClientRect();
-    if (r.width < 10 || r.height < 10 || r.width > 160) continue;
-    try { b.click(); } catch (e) {}
-    return 'fallback';
-  }
-  return 'none';
-}
-"""
+JS_CLOSE_NOTICE = r"""() => { const c = document.querySelector('div[class*="index-module_container"]'); if (c) { const b = c.querySelector('button[class*="index-module_close"]')
+|| [...c.querySelectorAll('button,div,span,i,a')].find(e => { const t = (e.innerText || '').trim(); return t === '关闭' || /^[×✕✖]$/.test(t); }); if (b) { try { b.click(); } catch (e) {} return 'clicked'; } }
+for (const b of document.querySelectorAll('button,div,span,i,a')) { const t = (b.innerText || '').trim(); if (t !== '关闭' && !/^[×✕✖]$/.test(t)) continue; const r = b.getBoundingClientRect();
+if (r.width < 10 || r.height < 10 || r.width > 160) continue; try { b.click(); } catch (e) {} return 'fallback'; } return 'none'; }"""
 
 # 节点世界坐标 -> 页面 CSS 坐标（同时返回当前窗口宽高，便于判断是否超出可视区域）
-JS_WORLD_TO_CSS = r"""
-(pos) => {
-  const vis = cc.view.getVisibleSize();
-  const canvas = document.querySelector('canvas');
-  const r = canvas.getBoundingClientRect();
-  return [r.left + pos.x / vis.width * r.width,
-          r.top + (vis.height - pos.y) / vis.height * r.height,
-          window.innerWidth || 0,
-          window.innerHeight || 0];
-}
-"""
+JS_WORLD_TO_CSS = r"""(pos) => { const vis = cc.view.getVisibleSize(); const canvas = document.querySelector('canvas'); const r = canvas.getBoundingClientRect(); return [r.left + pos.x / vis.width * r.width,
+r.top + (vis.height - pos.y) / vis.height * r.height, window.innerWidth || 0, window.innerHeight || 0]; }"""
 
 # 兜底：当按钮坐标超出可视区域或常规鼠标点击无效时，直接触发 Cocos cc.Button 点击事件
-JS_COCOS_BTN_CLICK = r"""
-(args) => {
-  const s = cc.director.getScene(); let pp = null;
-  (function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;}
-    for(const c of (n.children||[])) w(c); })(s);
-  if (!pp) return 'no-pp';
-  const pops = pp.children.filter(c=>c.activeInHierarchy);
-  let node = pops.find(c=>c.name===args.popup) || pops[0];
-  if (!node) return 'no-pop';
-  let target = null;
-  (function findBtn(n){
-    if (target) return;
-    if (n.name === args.btn && n.activeInHierarchy) {
-      const btn = (n.components||[]).find(c=>c.__classname__==='cc.Button' || c instanceof cc.Button);
-      if (btn) { target = {n, btn}; return; }
-    }
-    for (const c of (n.children||[])) findBtn(c);
-  })(node);
-  if (!target) return 'no-btn';
-  const {n, btn} = target;
-  if (btn.clickEvents && btn.clickEvents.length && cc.Component && cc.Component.EventHandler) {
-    cc.Component.EventHandler.emitEvents(btn.clickEvents, {target: n, currentTarget: n});
-  }
-  if (typeof n.emit === 'function') n.emit('click', btn);
-  return 'emitted';
-}
-"""
+JS_COCOS_BTN_CLICK = r"""(args) => { const s = cc.director.getScene(); let pp = null; (function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;} for(const c of (n.children||[])) w(c); })(s); if (!pp) return 'no-pp';
+const pops = pp.children.filter(c=>c.activeInHierarchy); let node = pops.find(c=>c.name===args.popup) || pops[0]; if (!node) return 'no-pop'; let target = null; (function findBtn(n){ if (target) return;
+if (n.name === args.btn && n.activeInHierarchy) { const btn = (n.components||[]).find(c=>c.__classname__==='cc.Button' || c instanceof cc.Button); if (btn) { target = {n, btn}; return; } }
+for (const c of (n.children||[])) findBtn(c); })(node); if (!target) return 'no-btn'; const {n, btn} = target; if (btn.clickEvents && btn.clickEvents.length && cc.Component && cc.Component.EventHandler) {
+cc.Component.EventHandler.emitEvents(btn.clickEvents, {target: n, currentTarget: n}); } if (typeof n.emit === 'function') n.emit('click', btn); return 'emitted'; }"""
 
 # 列出弹窗内全部按钮（含文字），由 Python 决策，避免误点付费项
-JS_POPUP_TARGET = r"""
-(args) => {
-  const s = cc.director.getScene(); let pp = null;
-  (function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;}
-    for(const c of n.children) w(c); })(s);
-  if (!pp) return null;
-  const pops = pp.children.filter(c=>c.activeInHierarchy);
-  if (!pops.length) return null;
-  let node = pops.find(c=>c.name===args.popup);
-  if (!node) node = pops[0];
-  if (args.child) {
-    const dig=(n,d)=>{ if(!n.children||!n.children.length) return null;
-      for(const c of n.children){ if(c.name===args.child && c.activeInHierarchy) return c;
-        const r=dig(c,d+1); if(r) return r; } return null; };
-    const ch = dig(node,0); if (ch) node = ch;
-    const wp = node.worldPosition;
-    return {buttons:[{name:node.name, wp:{x:wp.x,y:wp.y}, label:childLabel(node)}]};
-  }
-  const buttons = [];
-  function childLabel(n){ let s='';
-    (function w3(m){for(const c of (m.components||[])) if(typeof c.string==='string') s+=c.string;
-      for(const c of (m.children||[])) w3(c);})(n); return s.trim(); }
-  (function w2(n){
-    const hasBtn=(n.components||[]).some(c=>c.__classname__==='cc.Button' || c instanceof cc.Button);
-    if (hasBtn && n.activeInHierarchy) {
-      const wp=n.worldPosition;
-      buttons.push({name:n.name, wp:{x:wp.x,y:wp.y}, label:childLabel(n)});
-    }
-    for(const c of (n.children||[])) w2(c);
-  })(node);
-  return {buttons: buttons};
-}
-"""
+JS_POPUP_TARGET = r"""(args) => { const s = cc.director.getScene(); let pp = null; (function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;} for(const c of n.children) w(c); })(s); if (!pp) return null;
+const pops = pp.children.filter(c=>c.activeInHierarchy); if (!pops.length) return null; let node = pops.find(c=>c.name===args.popup); if (!node) node = pops[0]; if (args.child) {
+const dig=(n,d)=>{ if(!n.children||!n.children.length) return null; for(const c of n.children){ if(c.name===args.child && c.activeInHierarchy) return c; const r=dig(c,d+1); if(r) return r; } return null; };
+const ch = dig(node,0); if (ch) node = ch; const wp = node.worldPosition; return {buttons:[{name:node.name, wp:{x:wp.x,y:wp.y}, label:childLabel(node)}]}; } const buttons = []; function childLabel(n){ let s='';
+(function w3(m){for(const c of (m.components||[])) if(typeof c.string==='string') s+=c.string; for(const c of (m.children||[])) w3(c);})(n); return s.trim(); } (function w2(n){
+const hasBtn=(n.components||[]).some(c=>c.__classname__==='cc.Button' || c instanceof cc.Button); if (hasBtn && n.activeInHierarchy) { const wp=n.worldPosition;
+buttons.push({name:n.name, wp:{x:wp.x,y:wp.y}, label:childLabel(n)}); } for(const c of (n.children||[])) w2(c); })(node); return {buttons: buttons}; }"""
 
-JS_ACTIVE_POPUPS = r"""
-() => {
-  const s = cc.director.getScene(); let pp=null;
-  (function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;}
-    for(const c of n.children) w(c); })(s);
-  if (!pp) return [];
-  return pp.children.filter(c=>c.activeInHierarchy).map(c=>c.name);
-}
-"""
+JS_ACTIVE_POPUPS = r"""() => { const s = cc.director.getScene(); let pp=null; (function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;} for(const c of n.children) w(c); })(s); if (!pp) return [];
+return pp.children.filter(c=>c.activeInHierarchy).map(c=>c.name); }"""
 
 # 战斗内关键节点世界坐标（stopBtn/finalSkillButton/击杀金币/计时）
-JS_HUD = r"""
-() => {
-  let fight=null;const w=n=>{if(fight)return;for(const c of(n.components||[]))
-    if(c.__classname__==='fight'){fight=n;return;}
-    for(const ch of(n.children||[]))w(ch);};w(cc.director.getScene());
-  if(!fight) return null;
-  const find=(name)=>{let r=null;(function w2(n){if(r)return;if(n.name===name){r=n;return;}
-    for(const c of (n.children||[])) w2(c);})(fight);return r;};
-  const labelStr=(n)=>{ if(!n) return ''; let s='';
-    (function w3(m){for(const c of (m.components||[])) if(typeof c.string==='string') s+=c.string;
-      for(const c of (m.children||[])) w3(c);})(n); return s.trim(); };
-  const wp=(n)=>{ if(!n) return null; const p=n.worldPosition; return {x:p.x,y:p.y}; };
-  return {
-    stopBtn: wp(find('stopBtn')),
-    finalSkillButton: wp(find('finalSkillButton')),
-    finalSkillCount: labelStr(find('countBadge')),
-    kills: labelStr(find('killCount')),
-    gold: labelStr(find('goldCount')),
-    timer: labelStr(find('secondLabel')),
-    level: labelStr(find('levelLabel')),
-  };
-}
-"""
+JS_HUD = r"""() => { let fight=null;const w=n=>{if(fight)return;for(const c of(n.components||[]))
+if(c.__classname__==='fight'){fight=n;return;} for(const ch of(n.children||[]))w(ch);};w(cc.director.getScene()); if(!fight) return null;
+const find=(name)=>{let r=null;(function w2(n){if(r)return;if(n.name===name){r=n;return;} for(const c of (n.children||[])) w2(c);})(fight);return r;}; const labelStr=(n)=>{ if(!n) return ''; let s='';
+(function w3(m){for(const c of (m.components||[])) if(typeof c.string==='string') s+=c.string; for(const c of (m.children||[])) w3(c);})(n); return s.trim(); };
+const wp=(n)=>{ if(!n) return null; const p=n.worldPosition; return {x:p.x,y:p.y}; }; return { stopBtn: wp(find('stopBtn')), finalSkillButton: wp(find('finalSkillButton')), finalSkillCount: labelStr(find('countBadge')),
+kills: labelStr(find('killCount')), gold: labelStr(find('goldCount')), timer: labelStr(find('secondLabel')), level: labelStr(find('levelLabel')), }; }"""
 
-JS_HAS_FIGHT = """() => {
-  if (!window.cc || !cc.director.getScene) return false;
-  let found = false;
-  const w = (n) => { if (found || !n) return;
-    for (const c of (n.components || [])) if (c.__classname__ === 'fight') { found = true; return; }
-    for (const ch of (n.children || [])) w(ch); };
-  const s = cc.director.getScene(); if (s) w(s);
-  return found;
-}"""
+JS_HAS_FIGHT = """() => { if (!window.cc || !cc.director.getScene) return false; let found = false; const w = (n) => { if (found || !n) return;
+for (const c of (n.components || [])) if (c.__classname__ === 'fight') { found = true; return; } for (const ch of (n.children || [])) w(ch); }; const s = cc.director.getScene(); if (s) w(s); return found; }"""
 
 # 技能实时状态（技能档案抓取）：已拥有技能 + 本轮候选
-JS_SKILLS_STATE = r"""
-() => {
-  let fc=null; const w=n=>{if(fc)return;for(const c of(n.components||[]))
-    if(c.__classname__==='fight'){fc=c;return;}for(const ch of(n.children||[]))w(ch);};
-  w(cc.director.getScene());
-  if(!fc) return null;
-  return {active: (fc.serverActiveSkills||[]).map(a=>({type:a.skillType, name:a.skillName||null,
-           level:a.level, num:a.num, max:a.max})),
-          choices: (fc.serverSkillChoices||[]).map(c=>({type:c.skillType, num:c.num}))};
-}
-"""
+JS_SKILLS_STATE = r"""() => { let fc=null; const w=n=>{if(fc)return;for(const c of(n.components||[]))
+if(c.__classname__==='fight'){fc=c;return;}for(const ch of(n.children||[]))w(ch);}; w(cc.director.getScene()); if(!fc) return null;
+return {active: (fc.serverActiveSkills||[]).map(a=>({type:a.skillType, name:a.skillName||null, level:a.level, num:a.num, max:a.max})), choices: (fc.serverSkillChoices||[]).map(c=>({type:c.skillType, num:c.num}))}; }"""
 
 # 升级弹窗三张候选卡的文字
-JS_SKILL_CARDS = r"""
-() => {
-  const s = cc.director.getScene(); let pp = null;
-  (function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;}
-    for(const c of n.children) w(c); })(s);
-  if (!pp) return null;
-  const pop = pp.children.find(c=>c.name==='fightUpLevel' && c.activeInHierarchy);
-  if (!pop) return null;
-  const textOf = (n) => { let t='';
-    (function w2(m){ for(const c of (m.components||[])) if(typeof c.string==='string') t+=c.string;
-      for(const c of (m.children||[])) w2(c); })(n); return t.trim(); };
-  const bg = pop.getChildByName('bg');
-  const cards = bg && bg.getChildByName('cards');
-  if (!cards) return null;
-  // 卡片等级状态（源码 fightUpLevel.renderLevelStatus）：
-  //   statusNewNode 节点名 = 'new'  -> 新技能（level 0）
-  //   statusMaxNode 节点名 = 'max'  -> level 已达 maxLevel-1（选后到 6 级）
-  //   starNodes     节点名 = 'star0..starN' -> 点亮颗数 = level+1（level 1~4）
-  const badgeOf = (n) => {
-    let badge = null, stars = 0;
-    (function w3(m){
-      for (const c of (m.children||[])) {
-        if (!c.activeInHierarchy) continue;
-        if (c.name === 'new' || c.name === 'statusNew') badge = badge || 'new';
-        else if (c.name === 'max' || c.name === 'statusMax') badge = 'max';
-        else if (/^star-?\d+$/.test(c.name)) stars++;
-        w3(c);
-      }
-    })(n);
-    return {badge: badge, stars: stars};
-  };
-  const out = [];
-  for (const card of ['skillCard0','skillCard1','skillCard2']) {
-    const node = cards.getChildByName(card);
-    if (node && node.activeInHierarchy) {
-      const wp = node.worldPosition;
-      const b = badgeOf(node);
-      out.push({idx: parseInt(card.slice(-1), 10), text: textOf(node),
-                max: b.badge === 'max', badge: b.badge, stars: b.stars,
-                wp: {x: wp.x, y: wp.y}});
-    }
-  }
-  return out;
-}
-"""
+JS_SKILL_CARDS = r"""() => { const s = cc.director.getScene(); let pp = null; (function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;} for(const c of n.children) w(c); })(s); if (!pp) return null;
+const pop = pp.children.find(c=>c.name==='fightUpLevel' && c.activeInHierarchy); if (!pop) return null; const textOf = (n) => { let t='';
+(function w2(m){ for(const c of (m.components||[])) if(typeof c.string==='string') t+=c.string; for(const c of (m.children||[])) w2(c); })(n); return t.trim(); }; const bg = pop.getChildByName('bg');
+const cards = bg && bg.getChildByName('cards'); if (!cards) return null; const badgeOf = (n) => { let badge = null, stars = 0; (function w3(m){ for (const c of (m.children||[])) { if (!c.activeInHierarchy) continue;
+if (c.name === 'new' || c.name === 'statusNew') badge = badge || 'new'; else if (c.name === 'max' || c.name === 'statusMax') badge = 'max'; else if (/^star-?\d+$/.test(c.name)) stars++; w3(c); } })(n);
+return {badge: badge, stars: stars}; }; const out = []; for (const card of ['skillCard0','skillCard1','skillCard2']) { const node = cards.getChildByName(card); if (node && node.activeInHierarchy) {
+const wp = node.worldPosition; const b = badgeOf(node); out.push({idx: parseInt(card.slice(-1), 10), text: textOf(node), max: b.badge === 'max', badge: b.badge, stars: b.stars, wp: {x: wp.x, y: wp.y}}); } } return out; }"""
 
 # 技能上下文：已有主动技能(名/等级) + 被动数量 + 本轮候选
 # 用于把「卡片文本」映射到「该技能当前等级」——这是判定满级浪费/升6质变的关键
-JS_CHOICES = r"""
-() => {
-  let fc=null; const w=n=>{if(fc)return;for(const c of(n.components||[]))
-    if(c.__classname__==='fight'){fc=c;return;}for(const ch of(n.children||[]))w(ch);};
-  w(cc.director.getScene());
-  if(!fc) return null;
-  const actives = (fc.serverActiveSkills||[]).map(a=>({
-    name: a.skillName || null, type: a.skillType, level: a.level || 0}));
-  let passiveNum = 0;
-  try { passiveNum = Object.keys(fc.player.passiveSkill||{}).length; } catch(e) {}
-  const chs = (fc.serverSkillChoices||[]).map(c => ({
-    type: c.skillType, num: c.num,
-    have: actives.some(a=>a.type===c.skillType)}));
-  return {choices: chs, actives: actives, passiveNum: passiveNum};
-}
-"""
+JS_CHOICES = r"""() => { let fc=null; const w=n=>{if(fc)return;for(const c of(n.components||[]))
+if(c.__classname__==='fight'){fc=c;return;}for(const ch of(n.children||[]))w(ch);}; w(cc.director.getScene()); if(!fc) return null; const actives = (fc.serverActiveSkills||[]).map(a=>({
+name: a.skillName || null, type: a.skillType, level: a.level || 0})); let passiveNum = 0; try { passiveNum = Object.keys(fc.player.passiveSkill||{}).length; } catch(e) {}
+const chs = (fc.serverSkillChoices||[]).map(c => ({ type: c.skillType, num: c.num, have: actives.some(a=>a.type===c.skillType)})); return {choices: chs, actives: actives, passiveNum: passiveNum}; }"""
 
-JS_SNAPSHOT = r"""
-() => {
-  const G = window.__BOT_STATE || {};
-  const f = window.__BOT_HELPERS && __BOT_HELPERS.getFight();
-  const o = {ts: Date.now()/1000, enemies: G.enemies, nearest: G.nearest,
-             nearestDrop: G.nearestDrop,
-             minute: G.minute, battleId: G.battleId, leftReviveNum: G.leftReviveNum,
-             dir: G.dir, popups: [], fight: !!f, threats: (G.threats||[]).slice(0,20),
-             threatSeen: G.threatSeen ? Object.assign({}, G.threatSeen) : {},
-             dropTypes: G.dropTypes ? Object.assign({}, G.dropTypes) : {},
-             eliteMode: !!G.eliteMode, eliteD: G.eliteD, elites: G.elites,
-             chest: G.chest, buff: G.buff, rare: G.rare,
-             bosses: G.bosses, bossD: G.bossD, hunt: G.hunt};
-  try {
-    if (f) {
-      const p = f.player.node.worldPosition;
-      o.pos = [Math.round(p.x), Math.round(p.y)];
-      o.hp = f.player.data ? f.player.data.HP : null;
-      o.maxhp = (f.player.data && f.player.data.default) ? f.player.data.default.HP : null;
-      try { o.inv = f.player.isInvincible ? f.player.isInvincible() : null; } catch(e) {}
-      if (window.__GOD) o.god = {on: window.__GOD.on, calls: window.__GOD.calls,
-                                 hpMin: window.__GOD.hpMin, died: window.__GOD.diedTicks};
-      if (window.__LIMIT_DMG) o.limit = {on: window.__LIMIT_DMG.on,
-                                         hits: window.__LIMIT_DMG.hits,
-                                         refills: window.__LIMIT_DMG.refills,
-                                         minRatio: window.__LIMIT_DMG.minRatio,
-                                         protos: window.__LIMIT_DMG.protos};
-      o.skills = f.activeSkills ? f.activeSkills.length : null;
-      o.stage = f.launchData ? f.launchData.stage : null;
-      // 经验条进度(0-100) 与 待处理升级轮（诊断 12 级卡升级问题）
-      try {
-        o.exp = f.expProgressBar ? Math.round((f.expProgressBar.progress || 0) * 100) : null;
-      } catch(e) { o.exp = null; }
-      try {
-        o.upgradeRoundId = f.upgradeRoundId;
-        o.skillChoiceRoundId = f.skillChoiceRoundId;
-      } catch(e) {}
-    }
-    // 敌方/全弹道实体统计（bulletItem/stonyItem 疑似弹道，用于调试躲避）
-    const find2 = (pred) => { const r=[]; const w=n=>{ if(!n||!n.components) return;
-        for(const c of n.components) if(pred(c)) r.push(c);
-        for(const ch of (n.children||[])) w(ch); };
-      const s=cc.director.getScene(); if(s) w(s); return r; };
-    const bis = find2(c=>c.__classname__==='bulletItem');
-    const sis = find2(c=>c.__classname__==='stonyItem');
-    o.bullets = {bi: bis.length, si: sis.length};
-    if (bis.length || sis.length) {
-      const it = (bis[0] || sis[0]);
-      const ch=[]; let e=it.node; while(e && ch.length<5){ ch.push(e.name); e=e.parent; }
-      const fd={}; for(const k of Object.keys(it)){ if(k.startsWith('_')) continue;
-        const v=it[k]; if(typeof v==='number'||typeof v==='boolean'||typeof v==='string') fd[k]=v; }
-      const q=it.node.worldPosition;
-      o.bulletSample = {cls: it.__classname__, chain: ch.join('>'),
-                        pos:[Math.round(q.x),Math.round(q.y)], f: JSON.stringify(fd).slice(0,200)};
-    }
-    const s = cc.director.getScene(); let pp=null;
-    (function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;}
-      for(const c of n.children) w(c); })(s);
-    if (pp) o.popups = pp.children.filter(c=>c.activeInHierarchy).map(c=>c.name);
-  } catch(e) { o.err = String(e).slice(0,80); }
-  return o;
-}
-"""
+JS_SNAPSHOT = r"""() => { const G = window.__BOT_STATE || {}; const f = window.__BOT_HELPERS && __BOT_HELPERS.getFight(); const o = {ts: Date.now()/1000, enemies: G.enemies, nearest: G.nearest, nearestDrop: G.nearestDrop,
+minute: G.minute, battleId: G.battleId, leftReviveNum: G.leftReviveNum, dir: G.dir, popups: [], fight: !!f, threats: (G.threats||[]).slice(0,20), threatSeen: G.threatSeen ? Object.assign({}, G.threatSeen) : {},
+dropTypes: G.dropTypes ? Object.assign({}, G.dropTypes) : {}, eliteMode: !!G.eliteMode, eliteD: G.eliteD, elites: G.elites, chest: G.chest, buff: G.buff, rare: G.rare, bosses: G.bosses, bossD: G.bossD, hunt: G.hunt};
+try { if (f) { const p = f.player.node.worldPosition; o.pos = [Math.round(p.x), Math.round(p.y)]; o.hp = f.player.data ? f.player.data.HP : null;
+o.maxhp = (f.player.data && f.player.data.default) ? f.player.data.default.HP : null; try { o.inv = f.player.isInvincible ? f.player.isInvincible() : null; } catch(e) {}
+if (window.__GOD) o.god = {on: window.__GOD.on, calls: window.__GOD.calls, hpMin: window.__GOD.hpMin, died: window.__GOD.diedTicks}; if (window.__LIMIT_DMG) o.limit = {on: window.__LIMIT_DMG.on,
+hits: window.__LIMIT_DMG.hits, refills: window.__LIMIT_DMG.refills, minRatio: window.__LIMIT_DMG.minRatio, protos: window.__LIMIT_DMG.protos}; o.skills = f.activeSkills ? f.activeSkills.length : null;
+o.stage = f.launchData ? f.launchData.stage : null; try { o.exp = f.expProgressBar ? Math.round((f.expProgressBar.progress || 0) * 100) : null; } catch(e) { o.exp = null; } try { o.upgradeRoundId = f.upgradeRoundId;
+o.skillChoiceRoundId = f.skillChoiceRoundId; } catch(e) {} } const find2 = (pred) => { const r=[]; const w=n=>{ if(!n||!n.components) return; for(const c of n.components) if(pred(c)) r.push(c);
+for(const ch of (n.children||[])) w(ch); }; const s=cc.director.getScene(); if(s) w(s); return r; }; const bis = find2(c=>c.__classname__==='bulletItem'); const sis = find2(c=>c.__classname__==='stonyItem');
+o.bullets = {bi: bis.length, si: sis.length}; if (bis.length || sis.length) { const it = (bis[0] || sis[0]); const ch=[]; let e=it.node; while(e && ch.length<5){ ch.push(e.name); e=e.parent; }
+const fd={}; for(const k of Object.keys(it)){ if(k.startsWith('_')) continue; const v=it[k]; if(typeof v==='number'||typeof v==='boolean'||typeof v==='string') fd[k]=v; } const q=it.node.worldPosition;
+o.bulletSample = {cls: it.__classname__, chain: ch.join('>'), pos:[Math.round(q.x),Math.round(q.y)], f: JSON.stringify(fd).slice(0,200)}; } const s = cc.director.getScene(); let pp=null;
+(function w(n){ if(pp) return; if(n.name==='popupParent'){pp=n;return;} for(const c of n.children) w(c); })(s); if (pp) o.popups = pp.children.filter(c=>c.activeInHierarchy).map(c=>c.name);
+} catch(e) { o.err = String(e).slice(0,80); } return o; }"""
 
-# 开始游戏按钮状态：免费 / 消耗体力 / 骑士币价格（免费次数用尽后显示 1000）
-JS_START_INFO = r"""
-() => {
-  [...document.querySelectorAll('*')]
-    .filter(e=>e.scrollHeight>e.clientHeight+50 && e.clientHeight>200)
-    .forEach(e=>e.scrollTop=e.scrollHeight);
-  const items = [...document.querySelectorAll('button,a')].filter(e=>
-    /Action-module_item/.test(e.className||''));
-  if (!items.length) return null;
-  const btn = items.find(e => e.tagName === 'BUTTON') || items[items.length-1];
-  const t = (btn.innerText||'').replace(/\s+/g,'');
-  if (/免费/.test(t)) return {free: true};
-  if (/体力/.test(t)) {
-    const m = t.match(/(\d+)/);
-    return {free: true, stamina: m ? parseInt(m[1], 10) : 1, text: t.slice(0,20)};
-  }
-  const m = t.match(/(\d+)/);
-  if (m) return {free: false, cost: parseInt(m[1], 10), text: t.slice(0,20)};
-  return {free: false, cost: 0, text: t.slice(0,20)};
+# 开始游戏按钮状态：免费 / 消耗体力 / 需付费或兑换（每日 30 体力用尽即止）
+JS_START_INFO = r"""() => {
+[...document.querySelectorAll('*')]
+.filter(e=>e.scrollHeight>e.clientHeight+50 && e.clientHeight>200)
+.forEach(e=>e.scrollTop=e.scrollHeight);
+const items = [...document.querySelectorAll('button,a')].filter(e=>
+/Action-module_item/.test(e.className||''));
+if (!items.length) return null;
+const btn = items.find(e => e.tagName === 'BUTTON') || items[items.length-1];
+const t = (btn.innerText||'').replace(/\s+/g,'');
+if (/免费/.test(t)) return {free: true};
+if (/体力/.test(t)) {
+const m = t.match(/(\d+)/);
+return {free: true, stamina: m ? parseInt(m[1], 10) : 1, text: t.slice(0,20)};
 }
-"""
+const m = t.match(/(\d+)/);
+if (m) return {free: false, cost: parseInt(m[1], 10), text: t.slice(0,20)};
+return {free: false, cost: 0, text: t.slice(0,20)};
+}"""
 
-CLICK_START_JS = r"""
-() => {
-  [...document.querySelectorAll('*')]
-    .filter(e=>e.scrollHeight>e.clientHeight+50 && e.clientHeight>200)
-    .forEach(e=>e.scrollTop=e.scrollHeight);
-  const items = [...document.querySelectorAll('button,a')].filter(e=>
-    /Action-module_item/.test(e.className||''));
-  const btn = items.find(e => e.tagName === 'BUTTON') || (items.length ? items[items.length-1] : null);
-  if (!btn) return 'nf';
-  btn.click();
-  return 'ok';
-}
-"""
+CLICK_START_JS = r"""() => { [...document.querySelectorAll('*')]
+.filter(e=>e.scrollHeight>e.clientHeight+50 && e.clientHeight>200)
+.forEach(e=>e.scrollTop=e.scrollHeight); const items = [...document.querySelectorAll('button,a')].filter(e=>
+/Action-module_item/.test(e.className||'')); const btn = items.find(e => e.tagName === 'BUTTON') || (items.length ? items[items.length-1] : null); if (!btn) return 'nf'; btn.click(); return 'ok'; }"""
 
 
 def ts():
@@ -1284,7 +658,9 @@ class MagicKnightBot(StrategyMixin):
                  limit_dmg=False, skill_strategy="default",
                  hero_strategy="default", global_strategy=None,
                  auto_claim_daily=True, auto_claim_ach=True,
-                 auto_claim_week_ach=None, auto_claim_perm_ach=None, round_mode=None):
+                 auto_claim_week_ach=None, auto_claim_perm_ach=None, round_mode=None,
+                 stamp_limit_enabled=DEFAULT_STAMP_LIMIT_ENABLED,
+                 stamp_limit_threshold=DEFAULT_STAMP_LIMIT_THRESHOLD):
         self.rid = int(rid)
         self.panel_url = ("https://www.douyu.com/pages/vibe-lab-act202608-game/home"
                           "?rid=%d&isAnchorSide=0" % self.rid)
@@ -1327,6 +703,13 @@ class MagicKnightBot(StrategyMixin):
         self._claim_lock = threading.Lock()
         self._cached_week_key = self._current_week_key()
         self._ach_fetch_fail_streak = 0
+        self.stamp_limit_enabled = bool(stamp_limit_enabled)
+        try:
+            self.stamp_limit_threshold = max(0, int(float(stamp_limit_threshold if stamp_limit_threshold is not None else DEFAULT_STAMP_LIMIT_THRESHOLD)))
+        except Exception:
+            self.stamp_limit_threshold = DEFAULT_STAMP_LIMIT_THRESHOLD
+        self._stamp_query_fail_streak = 0
+        self._stamp_warn_active = False
         self.gap_min = max(0.0, float(gap_min if gap_min is not None else DEFAULT_GAP_MIN))   # 局间随机间隔下限（分钟）
         self.gap_max = max(0.0, float(gap_max if gap_max is not None else DEFAULT_GAP_MAX))   # 上限（分钟）；<=0 表示立即开下一把
         if self.gap_min > self.gap_max and self.gap_max > 0:
@@ -1339,21 +722,30 @@ class MagicKnightBot(StrategyMixin):
         self.rest_max = max(0.0, float(rest_max if rest_max is not None else DEFAULT_REST_MAX))  # 休息时长上限（分钟）
         if self.rest_min > self.rest_max and self.rest_max > 0:
             self.rest_min, self.rest_max = self.rest_max, self.rest_min
-        self._cycle_start_ts = time.time()
+        self._cycle_start_ts = time.monotonic()
         self._play_threshold_min = 0.0
         self._stop = False            # 强制停止：立即在所有检查点中止
         self._stop_after_round = False  # 本局完成后停止：对局中等待结算后退出，局间/休息立即退出
+        self._skip_rest_event = threading.Event()
+        self._stop_event = threading.Event()
         os.makedirs(LOGDIR, exist_ok=True)
+
+    def skip_rest(self):
+        """手动跳过当前防沉迷休息，立即唤醒休息等待进入下一局"""
+        self._skip_rest_event.set()
 
     def request_stop(self):
         self._stop = True
+        self._stop_event.set()
+        self._skip_rest_event.set()
 
     def request_stop_after_round(self):
         self._stop_after_round = True
+        self._stop_event.set()
 
     def _reset_play_cycle(self):
         """重置连续对局计时并随机生成本轮连续对局时长阈值（分钟）"""
-        self._cycle_start_ts = time.time()
+        self._cycle_start_ts = time.monotonic()
         lo, hi = self.play_min, self.play_max
         if hi <= 0 and lo <= 0:
             self._play_threshold_min = 0.0
@@ -1369,7 +761,7 @@ class MagicKnightBot(StrategyMixin):
         """检查累计连续对局时间是否达到本轮阈值（不中断进行中的对局，仅在局间/开局前判定）"""
         if self._play_threshold_min <= 0 or (self.rest_min <= 0 and self.rest_max <= 0):
             return False
-        elapsed_min = (time.time() - self._cycle_start_ts) / 60.0
+        elapsed_min = (time.monotonic() - self._cycle_start_ts) / 60.0
         return elapsed_min >= self._play_threshold_min
 
     def rest_break(self):
@@ -1383,31 +775,41 @@ class MagicKnightBot(StrategyMixin):
         if r_lo > r_hi:
             r_lo, r_hi = r_hi, r_lo
         rest_m = random.uniform(r_lo, r_hi)
-        rest_s = rest_m * 60.0
-        elapsed_min = (time.time() - self._cycle_start_ts) / 60.0
+        rest_s = max(1.0, rest_m * 60.0)
+        total_sec = max(1, int(round(rest_s)))
+        elapsed_min = (time.monotonic() - self._cycle_start_ts) / 60.0
         log_summary("触发定时休息：已连续对局 %.1f 分钟，进入休息 %.1f 分钟（%g~%g 分钟）"
                     % (elapsed_min, rest_m, r_lo, r_hi))
-        nxt = time.time() + rest_s
-        last_log = 0.0
+        log("进入定时休息：预计 %.1f 分钟（%g~%g 分钟）" % (rest_m, r_lo, r_hi))
+        self._skip_rest_event.clear()
+        nxt = time.monotonic() + rest_s
+        skipped = False
         try:
             while True:
                 if self._stop or self._stop_after_round:
                     log("休息期间收到停止信号，退出")
                     return
-                left = nxt - time.time()
+                left = nxt - time.monotonic()
                 if left <= 0:
                     break
                 sec_left = max(0, int(round(left)))
                 mm, ss = divmod(sec_left, 60)
-                emit_status("休息中 · 剩余 %d 分 %02d 秒" % (mm, ss))
-                if time.time() - last_log >= 60:
-                    log("休息中 · 剩余 %d 分 %02d 秒" % (mm, ss))
-                    last_log = time.time()
-                time.sleep(min(1.0, left))
+                emit_status("休息中 · 剩余 %02d:%02d|%d|%d" % (mm, ss, sec_left, total_sec))
+                if self._skip_rest_event.wait(timeout=min(1.0, left)):
+                    if self._stop or self._stop_after_round:
+                        log("休息期间收到停止信号，退出")
+                        return
+                    skipped = True
+                    break
         finally:
             emit_status("")
         if not self._stop:
-            log_summary("定时休息结束，恢复挂机对局")
+            if skipped:
+                log("用户手动跳过剩余休息，立即开始下一局")
+                log_summary("用户手动跳过剩余休息，立即开始下一局")
+            else:
+                log("定时休息结束，恢复挂机对局")
+                log_summary("定时休息结束，恢复挂机对局")
             self._reset_play_cycle()
 
     def round_gap(self):
@@ -1427,10 +829,10 @@ class MagicKnightBot(StrategyMixin):
         pretty = ("约 %d 秒" % round(wait_s)) if wait_s < 60 else \
                  ("约 %d 分 %02d 秒" % (int(wait_s // 60), int(wait_s % 60)))
         log("随机间隔 %g~%g 分钟 -> 本局等待 %s 后开下一把" % (lo, hi, pretty))
-        nxt = time.time() + wait_s
+        nxt = time.monotonic() + wait_s
         try:
             while True:
-                left = nxt - time.time()
+                left = nxt - time.monotonic()
                 if left <= 0:
                     break
                 if self._stop or self._stop_after_round:
@@ -1442,7 +844,9 @@ class MagicKnightBot(StrategyMixin):
                 sec_left = max(0, int(round(left)))
                 mm, ss = divmod(sec_left, 60)
                 emit_status("局间等待 · 剩余 %d 分 %02d 秒" % (mm, ss))
-                time.sleep(min(1.0, left))
+                if self._stop_event.wait(timeout=min(1.0, left)):
+                    log("等待期间收到停止信号，退出")
+                    return
         finally:
             emit_status("")
         if self._stop or self._stop_after_round:
@@ -1567,6 +971,112 @@ class MagicKnightBot(StrategyMixin):
             raise RuntimeError("斗鱼未登录或登录态已失效，请先点击「登录斗鱼」扫码登录")
         log("[状态变更] 面板就绪（uid=%s, nn=%s, free=%s, coin=%s）"
             % (self.uid, self.nn, self.free_left, self.coin))
+        self._sync_douyu_cookies()
+        self.refresh_stamp_balance(silent=True)
+
+    def _sync_douyu_cookies(self):
+        """将当前浏览器的斗鱼 Cookie 缓存到本地，供待机纯 HTTP 静默查询使用"""
+        if not self.uid or not getattr(self, "ctx", None):
+            return
+        try:
+            cookies = self.ctx.cookies("https://www.douyu.com")
+            ck_header = "; ".join(
+                "%s=%s" % (c.get("name"), c.get("value"))
+                for c in (cookies or [])
+                if c.get("name")
+            )
+            if ck_header:
+                save_douyu_cookie(self.uid, ck_header)
+        except Exception:
+            pass
+
+    def refresh_stamp_balance(self, silent=True):
+        """通过斗鱼背包静默接口查询当前持有的陪伴印章数量并持久化"""
+        if not self.uid or not getattr(self, "page", None):
+            return None
+        try:
+            res = self.page.evaluate(
+                """async (rid) => { try { const r = await fetch(`/japi/prop/backpack/web/v5?rid=${rid}`, {credentials: 'include'}); const j = await r.json(); if (!j || j.error !== 0 || !j.data || !Array.isArray(j.data.list)) return null;
+const it = j.data.list.find(x => x && (Number(x.id) === 3410 || x.name === '陪伴印章')); return it ? Number(it.count || 0) : 0; } catch (e) { return null; } }""",
+                self.rid,
+            )
+            if res is not None:
+                cnt = max(0, int(res))
+                save_stamp_balance(self.uid, cnt)
+                self._stamp_query_fail_streak = 0
+                if getattr(self, "_stamp_warn_active", False):
+                    self._stamp_warn_active = False
+                    emit_status("__CLEAR_STAMP_WARN__")
+                if not silent:
+                    log("[背包余额] 陪伴印章: %d" % cnt)
+                return cnt
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _is_sunday_utc8(now_ts=None):
+        """判定当前（UTC+8）是否为周日"""
+        ts = time.time() if now_ts is None else float(now_ts)
+        dt = datetime.datetime.fromtimestamp(ts, datetime.timezone(datetime.timedelta(hours=8)))
+        return dt.weekday() == 6
+
+    def _query_stamp_with_retry(self, retry_interval=3.0, max_wait=30.0):
+        """查询陪伴印章余额：失败时每 3 秒重试一次，超过 30 秒仍失败才放弃"""
+        cnt = self.refresh_stamp_balance(silent=True)
+        if cnt is not None:
+            return cnt
+        t0 = time.monotonic()
+        while not self._stop:
+            elapsed = time.monotonic() - t0
+            rem = max_wait - elapsed
+            if rem <= 0:
+                break
+            step = min(float(retry_interval), rem)
+            end_sleep = time.monotonic() + step
+            while not self._stop and time.monotonic() < end_sleep:
+                time.sleep(min(0.25, max(0.0, end_sleep - time.monotonic())))
+            if self._stop:
+                return None
+            cnt = self.refresh_stamp_balance(silent=True)
+            if cnt is not None:
+                return cnt
+        if self._stop:
+            return None
+        self._stamp_query_fail_streak += 1
+        if self._stamp_query_fail_streak > 3:
+            self._stamp_warn_active = True
+            log_summary("[印章控领] ⚠️ 连续 %d 次查询陪伴印章余额失败（已超 30 秒重试上限），本次暂不自动领取成就，请检查网络或登录状态"
+                        % self._stamp_query_fail_streak)
+        return None
+
+    def _resolve_ach_claim_flags(self, want_week, want_perm, is_manual=False):
+        """根据「按印章数动态控领」规则计算本次实际应领取的周成就/永久成就开关"""
+        w = bool(want_week)
+        p = bool(want_perm)
+        if is_manual or not getattr(self, "stamp_limit_enabled", False) or (not w and not p):
+            return w, p
+        is_sunday = self._is_sunday_utc8()
+        stamp_cnt = self._query_stamp_with_retry(retry_interval=3.0, max_wait=30.0)
+        if stamp_cnt is None:
+            eff_w = bool(w and is_sunday)
+            eff_p = False
+            if eff_w:
+                log("[印章控领] 余额查询失败，今日为周日照常领取周成就，永久成就跳过等待下局重试")
+            else:
+                log("[印章控领] 余额查询失败，跳过本次成就领取（避免误领），下一局完成后重试")
+            return eff_w, eff_p
+        if stamp_cnt >= self.stamp_limit_threshold:
+            eff_w = bool(w and is_sunday)
+            eff_p = False
+            if w and is_sunday:
+                log("[印章控领] 当前印章 %d >= 阈值 %d，今日为周日：周成就照常全领，永久成就暂存"
+                    % (stamp_cnt, self.stamp_limit_threshold))
+            else:
+                log("[印章控领] 当前印章 %d >= 阈值 %d，暂停自动领取周成就/永久成就"
+                    % (stamp_cnt, self.stamp_limit_threshold))
+            return eff_w, eff_p
+        return w, p
 
     def dismiss_notice(self):
         """关掉外层 H5 的停服/活动公告浮层。
@@ -1590,12 +1100,7 @@ class MagicKnightBot(StrategyMixin):
     def _close_task_modal(self):
         """安全关闭任务弹窗，确保恢复到主界面"""
         try:
-            self.page.evaluate("""() => {
-              for (const el of document.querySelectorAll('button,div,span,a')) {
-                if ((el.innerText || '').trim() === '关闭') { el.click(); return true; }
-              }
-              return false;
-            }""")
+            self.page.evaluate("""() => { for (const el of document.querySelectorAll('button,div,span,a')) { if ((el.innerText || '').trim() === '关闭') { el.click(); return true; } } return false; }""")
             time.sleep(0.4)
         except Exception:
             pass
@@ -1605,21 +1110,9 @@ class MagicKnightBot(StrategyMixin):
         返回 True(有或未知需检查) / False(明确无未领取奖励)。
         """
         try:
-            res = self.page.evaluate("""async (rid) => {
-              try {
-                const r = await fetch(`/japi/revenuenc/web/acthero/userTask/panelInfo?rid=${rid}`, {credentials: 'include'});
-                const j = await r.json();
-                const data = (j && j.data) || {};
-                const lists = [];
-                if (data.accLoginTasks) lists.push(...Object.values(data.accLoginTasks));
-                if (Array.isArray(data.dayTasks)) lists.push(...data.dayTasks);
-                // taskType 2 为消费/送礼任务，其余(3=闯关,4=开局,5=签到)为免费玩法任务
-                const claimable = lists.filter(t => t && t.taskStatus === 2 && t.taskType !== 2).length;
-                return {ok: true, claimable, total: lists.length};
-              } catch (e) {
-                return {ok: false, err: String(e).slice(0, 60)};
-              }
-            }""", self.rid)
+            res = self.page.evaluate("""async (rid) => { try { const r = await fetch(`/japi/revenuenc/web/acthero/userTask/panelInfo?rid=${rid}`, {credentials: 'include'}); const j = await r.json(); const data = (j && j.data) || {}; const lists = [];
+if (data.accLoginTasks) lists.push(...Object.values(data.accLoginTasks)); if (Array.isArray(data.dayTasks)) lists.push(...data.dayTasks);
+const claimable = lists.filter(t => t && t.taskStatus === 2 && t.taskType !== 2).length; return {ok: true, claimable, total: lists.length}; } catch (e) { return {ok: false, err: String(e).slice(0, 60)}; } }""", self.rid)
             if res and res.get("ok") and res.get("total", 0) > 0:
                 if res.get("claimable", 0) == 0 and self.task_red_flag != 1:
                     return False
@@ -1647,58 +1140,16 @@ class MagicKnightBot(StrategyMixin):
         if not self.uid or not ctn:
             return False, 0, {}
         try:
-            res = self.page.evaluate("""async ({uid, rid, ctn}) => {
-              try {
-                const pr = await fetch(`/japi/revenuenc/web/acthero/userTask/panelInfo?rid=${rid}&uid=${uid}`, {credentials: 'include'});
-                const pj = await pr.json();
-                if (!pj || pj.error !== 0 || !pj.data) return {ok: false, reason: 'panel_err'};
-                const todoIds = [];
-                const seen = new Set();
-                const scan = (obj) => {
-                  if (!obj || typeof obj !== 'object') return;
-                  if (Array.isArray(obj)) { obj.forEach(scan); return; }
-                  if (obj.taskId !== undefined && Number(obj.taskStatus) === 2) {
-                    const tid = String(Math.round(Number(obj.taskId)));
-                    // 兜底跳过大额消费/充值类任务（type===2 且 total>=1000）
-                    const isPay = (Number(obj.type) === 2 || Number(obj.taskType) === 2) && Number(obj.total || 0) >= 1000;
-                    if (!isPay && !seen.has(tid)) {
-                      seen.add(tid);
-                      todoIds.push(tid);
-                    }
-                    return;
-                  }
-                  for (const v of Object.values(obj)) scan(v);
-                };
-                scan(pj.data);
-                if (!todoIds.length) return {ok: true, claimed: 0, rewards: {}};
-                const rewards = {};
-                let claimed = 0;
-                for (let idx = 0; idx < todoIds.length; idx++) {
-                  const tid = todoIds[idx];
-                  if (idx > 0) await new Promise(rs => setTimeout(rs, 60));
-                  const body = `ctn=${encodeURIComponent(ctn)}&rid=${rid}&uid=${uid}&taskId=${tid}`;
-                  const rr = await fetch('/japi/revenuenc/web/acthero/userTask/receiveAward', {
-                    method: 'POST',
-                    credentials: 'include',
-                    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                    body,
-                  });
-                  const rj = await rr.json();
-                  if (rj && rj.error === 0) {
-                    claimed += 1;
-                    const lst = (rj.data && Array.isArray(rj.data.list)) ? rj.data.list : (Array.isArray(rj.data) ? rj.data : []);
-                    for (const aw of lst) {
-                      const nm = String(aw.awardName || '').trim();
-                      const num = Math.round(Number(aw.awardNumShow || aw.awardNum || 0));
-                      if (nm && num > 0) rewards[nm] = (rewards[nm] || 0) + num;
-                    }
-                  }
-                }
-                return {ok: true, claimed, rewards};
-              } catch (e) {
-                return {ok: false, reason: String(e)};
-              }
-            }""", {"uid": self.uid, "rid": self.rid, "ctn": ctn})
+            res = self.page.evaluate("""async ({uid, rid, ctn}) => { try { const pr = await fetch(`/japi/revenuenc/web/acthero/userTask/panelInfo?rid=${rid}&uid=${uid}`, {credentials: 'include'}); const pj = await pr.json();
+if (!pj || pj.error !== 0 || !pj.data) return {ok: false, reason: 'panel_err'}; const todoIds = []; const seen = new Set(); const scan = (obj) => { if (!obj || typeof obj !== 'object') return;
+if (Array.isArray(obj)) { obj.forEach(scan); return; } if (obj.taskId !== undefined && Number(obj.taskStatus) === 2) { const tid = String(Math.round(Number(obj.taskId)));
+const isPay = (Number(obj.type) === 2 || Number(obj.taskType) === 2) && Number(obj.total || 0) >= 1000; if (!isPay && !seen.has(tid)) { seen.add(tid); todoIds.push(tid); } return; }
+for (const v of Object.values(obj)) scan(v); }; scan(pj.data); if (!todoIds.length) return {ok: true, claimed: 0, rewards: {}}; const rewards = {}; let claimed = 0; for (let idx = 0; idx < todoIds.length; idx++) {
+const tid = todoIds[idx]; if (idx > 0) await new Promise(rs => setTimeout(rs, 60)); const body = `ctn=${encodeURIComponent(ctn)}&rid=${rid}&uid=${uid}&taskId=${tid}`;
+const rr = await fetch('/japi/revenuenc/web/acthero/userTask/receiveAward', { method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body, }); const rj = await rr.json();
+if (rj && rj.error === 0) { claimed += 1; const lst = (rj.data && Array.isArray(rj.data.list)) ? rj.data.list : (Array.isArray(rj.data) ? rj.data : []); for (const aw of lst) {
+const nm = String(aw.awardName || '').trim(); const num = Math.round(Number(aw.awardNumShow || aw.awardNum || 0)); if (nm && num > 0) rewards[nm] = (rewards[nm] || 0) + num; } } } return {ok: true, claimed, rewards};
+} catch (e) { return {ok: false, reason: String(e)}; } }""", {"uid": self.uid, "rid": self.rid, "ctn": ctn})
             if res and res.get("ok"):
                 cnt = int(res.get("claimed") or 0)
                 r_dict = {}
@@ -1706,7 +1157,7 @@ class MagicKnightBot(StrategyMixin):
                 if cnt > 0:
                     self.task_red_flag = 0
                     if r_dict:
-                        record_source_rewards(self.uid, self.nn, "daily_task", r_dict)
+                        record_source_rewards(self.uid, self.nn, "daily_task", r_dict, trigger="手动领奖" if manual else "自动领奖")
                     rew_txt = format_rewards(r_dict) if r_dict else ("共 %d 项" % cnt)
                     log("任务静默领奖完成（共 %d 项：%s）" % (cnt, rew_txt))
                     log_summary("%s领取任务奖励：%s" % ("手动" if manual else "自动", rew_txt))
@@ -1751,52 +1202,14 @@ class MagicKnightBot(StrategyMixin):
                 if time.time() > deadline:
                     log("!! 任务领取超时（>%ds），提前结束并恢复主界面" % int(timeout))
                     break
-                res = pg.evaluate("""() => {
-                  const SKIP = /鱼翅|充值|消费|送礼/;
-                  for (const btn of document.querySelectorAll('button')) {
-                    if (btn.disabled || btn.__botClaimed) continue;
-                    if ((btn.innerText || '').trim() !== '领取') continue;
-                    let card = btn.parentElement;
-                    let head = '';
-                    for (let i = 0; i < 6 && card; i++) {
-                      const txt = card.innerText || '';
-                      if (/已过关|已登录|已达|已消费/.test(txt)) {
-                        head = txt.split('\\n')[0].trim();
-                        break;
-                      }
-                      card = card.parentElement;
-                    }
-                    if (SKIP.test(head)) continue;
-                    // 定位当前卡片内该按钮是第几个档位，提取对应档位块的奖励数字
-                    let nums = [];
-                    let rewardText = '';
-                    let cardBox = btn.parentElement;
-                    for (let i = 0; i < 6 && cardBox; i++) {
-                      const t = cardBox.innerText || '';
-                      if (/已过关|已登录|已达|已消费/.test(t)) break;
-                      cardBox = cardBox.parentElement;
-                    }
-                    if (cardBox) {
-                      const allBtns = [...cardBox.querySelectorAll('button')].filter(
-                        x => /^(领取|已领取)$/.test((x.innerText || '').trim())
-                      );
-                      const idx = allBtns.indexOf(btn);
-                      const segs = (cardBox.innerText || '').split(/\\b(?:已领取|领取)\\b/);
-                      if (idx >= 0 && idx + 1 < segs.length) {
-                        rewardText = segs[idx + 1] || '';
-                        const lines = rewardText.split(/\\s+/).map(s => s.trim()).filter(Boolean);
-                        for (const s of lines) {
-                          if (/^\\d+$/.test(s)) nums.push(parseInt(s, 10));
-                        }
-                      }
-                    }
-                    btn.__botClaimed = true;
-                    btn.scrollIntoView({block: 'center', inline: 'center'});
-                    btn.click();
-                    return {head: head || '任务', nums: nums, rewardText: rewardText};
-                  }
-                  return null;
-                }""")
+                res = pg.evaluate("""() => { const SKIP = /鱼翅|充值|消费|送礼/; for (const btn of document.querySelectorAll('button')) { if (btn.disabled || btn.__botClaimed) continue; if ((btn.innerText || '').trim() !== '领取') continue;
+let card = btn.parentElement; let head = ''; for (let i = 0; i < 6 && card; i++) { const txt = card.innerText || ''; if (/已过关|已登录|已达|已消费/.test(txt)) { head = txt.split('\\n')[0].trim(); break; }
+card = card.parentElement; } if (SKIP.test(head)) continue; let nums = []; let rewardText = ''; let cardBox = btn.parentElement; for (let i = 0; i < 6 && cardBox; i++) { const t = cardBox.innerText || '';
+if (/已过关|已登录|已达|已消费/.test(t)) break; cardBox = cardBox.parentElement; } if (cardBox) { const allBtns = [...cardBox.querySelectorAll('button')].filter(
+x => /^(领取|已领取)$/.test((x.innerText || '').trim())
+); const idx = allBtns.indexOf(btn); const segs = (cardBox.innerText || '').split(/\\b(?:已领取|领取)\\b/); if (idx >= 0 && idx + 1 < segs.length) { rewardText = segs[idx + 1] || '';
+const lines = rewardText.split(/\\s+/).map(s => s.trim()).filter(Boolean); for (const s of lines) { if (/^\\d+$/.test(s)) nums.push(parseInt(s, 10)); } } } btn.__botClaimed = true;
+btn.scrollIntoView({block: 'center', inline: 'center'}); btn.click(); return {head: head || '任务', nums: nums, rewardText: rewardText}; } return null; }""")
                 if not res:
                     break
                 head = res.get("head") or "任务"
@@ -1811,7 +1224,7 @@ class MagicKnightBot(StrategyMixin):
                     if len(nums) >= 2 and nums[1] > 0:
                         r_dict["陪伴印章"] = nums[1]
                 if r_dict:
-                    record_source_rewards(self.uid, self.nn, "daily_task", r_dict)
+                    record_source_rewards(self.uid, self.nn, "daily_task", r_dict, trigger="手动领奖" if manual else "自动领奖")
                     for k, v in r_dict.items():
                         total_rewards[k] = total_rewards.get(k, 0) + v
                 claimed.append(head)
@@ -1849,30 +1262,9 @@ class MagicKnightBot(StrategyMixin):
         if not self.uid:
             return None, None
         try:
-            res = self.page.evaluate("""async ({uid, rid}) => {
-              const safeJson = async (url) => {
-                try {
-                  const r = await fetch(url, {credentials: 'include'});
-                  return await r.json();
-                } catch (e) {
-                  return null;
-                }
-              };
-              const [jw, jp] = await Promise.all([
-                safeJson(`/japi/revenuenc/web/acthero/collect/userListWeek?uid=${uid}&rid=${rid}`),
-                safeJson(`/japi/revenuenc/web/acthero/collect/userList?uid=${uid}&rid=${rid}`),
-              ]);
-              const wOk = !!(jw && jw.error === 0);
-              const pOk = !!(jp && jp.error === 0);
-              if (wOk || pOk) {
-                return {
-                  ok: true,
-                  week: wOk ? (((jw.data || {}).list) || []) : null,
-                  perm: pOk ? (((jp.data || {}).list) || []) : null,
-                };
-              }
-              return {ok: false};
-            }""", {"uid": self.uid, "rid": self.rid})
+            res = self.page.evaluate("""async ({uid, rid}) => { const safeJson = async (url) => { try { const r = await fetch(url, {credentials: 'include'}); return await r.json(); } catch (e) { return null; } }; const [jw, jp] = await Promise.all([
+safeJson(`/japi/revenuenc/web/acthero/collect/userListWeek?uid=${uid}&rid=${rid}`), safeJson(`/japi/revenuenc/web/acthero/collect/userList?uid=${uid}&rid=${rid}`), ]); const wOk = !!(jw && jw.error === 0);
+const pOk = !!(jp && jp.error === 0); if (wOk || pOk) { return { ok: true, week: wOk ? (((jw.data || {}).list) || []) : null, perm: pOk ? (((jp.data || {}).list) || []) : null, }; } return {ok: false}; }""", {"uid": self.uid, "rid": self.rid})
             if res and res.get("ok"):
                 return res.get("week"), res.get("perm")
         except Exception:
@@ -1902,52 +1294,43 @@ class MagicKnightBot(StrategyMixin):
                         })
         if not tasks:
             return 0
+        check_stamp_limit = bool(not manual and getattr(self, "stamp_limit_enabled", False))
+        stamp_thresh = int(getattr(self, "stamp_limit_threshold", DEFAULT_STAMP_LIMIT_THRESHOLD))
+        allow_sunday_week = bool(self._is_sunday_utc8())
         try:
-            res = self.page.evaluate("""async ({uid, rid, ctn, tasks}) => {
-              try {
-                let claimed = 0;
-                const rewards = {};
-                for (let idx = 0; idx < tasks.length; idx++) {
-                  const t = tasks[idx];
-                  if (idx > 0) await new Promise(rs => setTimeout(rs, 60));
-                  const url = t.week
-                    ? '/japi/revenuenc/web/acthero/collect/userFetchAwardWeek'
-                    : '/japi/revenuenc/web/acthero/collect/userFetchAward';
-                  const body = `ctn=${encodeURIComponent(ctn)}&rid=${rid}&uid=${uid}&hs=${t.hs}&id=${t.id}&step=${t.step}`;
-                  for (let attempt = 0; attempt < 3; attempt++) {
-                    if (attempt > 0) await new Promise(rs => setTimeout(rs, attempt === 1 ? 150 : 400));
-                    try {
-                      const r = await fetch(url, {
-                        method: 'POST',
-                        credentials: 'include',
-                        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                        body,
-                      });
-                      const j = await r.json();
-                      if (j && j.error === 0) {
-                        claimed += 1;
-                        const lst = Array.isArray(j.data) ? j.data : ((j.data && j.data.list) || []);
-                        for (const aw of lst) {
-                          const nm = String(aw.awardName || '').trim();
-                          const num = Math.round(Number(aw.awardNumShow || aw.awardNum || 0));
-                          if (nm && num > 0) rewards[nm] = (rewards[nm] || 0) + num;
-                        }
-                        break;
-                      }
-                    } catch (err) {}
-                  }
-                }
-                return {ok: true, claimed, rewards};
-              } catch (e) {
-                return {ok: false, reason: String(e)};
-              }
-            }""", {"uid": self.uid, "rid": self.rid, "ctn": ctn, "tasks": tasks})
+            res = self.page.evaluate("""async ({uid, rid, ctn, tasks, checkStampLimit, stampThreshold, allowSundayWeek}) => { const queryStamp = async () => { try { const br = await fetch(`/japi/prop/backpack/web/v5?rid=${rid}`, {credentials: 'include'});
+const bj = await br.json(); if (!bj || bj.error !== 0 || !bj.data || !Array.isArray(bj.data.list)) return null; const it = bj.data.list.find(x => x && (Number(x.id) === 3410 || x.name === '陪伴印章'));
+return it ? Number(it.count || 0) : 0; } catch (e) { return null; } }; try { let claimed = 0; const rewards = {}; let stoppedByLimit = false; let stopStamp = null; let limitExhausted = false;
+for (let idx = 0; idx < tasks.length; idx++) { const t = tasks[idx]; const needLimit = checkStampLimit && !(t.week && allowSundayWeek); if (needLimit) { if (limitExhausted) continue; const curStamp = await queryStamp();
+if (curStamp === null || curStamp >= stampThreshold) { stoppedByLimit = true; stopStamp = curStamp; limitExhausted = true; continue; } } if (idx > 0) await new Promise(rs => setTimeout(rs, 60)); const url = t.week
+? '/japi/revenuenc/web/acthero/collect/userFetchAwardWeek'
+: '/japi/revenuenc/web/acthero/collect/userFetchAward'; const body = `ctn=${encodeURIComponent(ctn)}&rid=${rid}&uid=${uid}&hs=${t.hs}&id=${t.id}&step=${t.step}`; for (let attempt = 0; attempt < 3; attempt++) {
+if (attempt > 0) await new Promise(rs => setTimeout(rs, attempt === 1 ? 150 : 400)); try { const r = await fetch(url, { method: 'POST', credentials: 'include',
+headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body, }); const j = await r.json(); if (j && j.error === 0) { claimed += 1; const lst = Array.isArray(j.data) ? j.data : ((j.data && j.data.list) || []);
+for (const aw of lst) { const nm = String(aw.awardName || '').trim(); const num = Math.round(Number(aw.awardNumShow || aw.awardNum || 0)); if (nm && num > 0) rewards[nm] = (rewards[nm] || 0) + num; } break; }
+} catch (err) {} } } return {ok: true, claimed, rewards, stoppedByLimit, stopStamp}; } catch (e) { return {ok: false, reason: String(e)}; } }""", {
+                "uid": self.uid,
+                "rid": self.rid,
+                "ctn": ctn,
+                "tasks": tasks,
+                "checkStampLimit": check_stamp_limit,
+                "stampThreshold": stamp_thresh,
+                "allowSundayWeek": allow_sunday_week,
+            })
             if res and res.get("ok"):
                 cnt = int(res.get("claimed") or 0)
+                if res.get("stoppedByLimit"):
+                    st_val = res.get("stopStamp")
+                    if st_val is not None:
+                        save_stamp_balance(self.uid, int(st_val))
+                        log("[印章控领] 逐条复检：当前印章 %d >= 阈值 %d，已暂停领取剩余成就"
+                            % (int(st_val), stamp_thresh))
+                    else:
+                        log("[印章控领] 逐条复检：余额查询失败，已暂停领取剩余成就（下局重试）")
                 r_dict = {}
                 _merge_rewards(r_dict, res.get("rewards"))
                 if cnt > 0 and r_dict:
-                    record_source_rewards(self.uid, self.nn, "achievement", r_dict)
+                    record_source_rewards(self.uid, self.nn, "achievement", r_dict, trigger="手动领奖" if manual else "自动领奖")
                 rew_txt = format_rewards(r_dict) if r_dict else ("共 %d 项" % cnt)
                 wt, wp, wc = self._summarize_ach_list(w_pre)
                 pt, pp, pc = self._summarize_ach_list(p_pre)
@@ -2054,22 +1437,9 @@ class MagicKnightBot(StrategyMixin):
                         pass
                     time.sleep(0.25)
                     try:
-                        clicked = pg.evaluate("""() => {
-                          const closeTexts = new Set(['关闭', '×', '✕', '✖', '确定']);
-                          for (const e of document.querySelectorAll('button,div,span,a,i')) {
-                            const txt = (e.innerText || '').trim();
-                            const cls = String(e.className || '');
-                            const aria = String(e.getAttribute && e.getAttribute('aria-label') || '');
-                            if (closeTexts.has(txt) || /close/i.test(cls) || /close|关闭/i.test(aria)) {
-                              const r = e.getBoundingClientRect();
-                              if (r.width > 0 && r.height > 0 && r.width < 120 && r.height < 120) {
-                                e.click();
-                                return true;
-                              }
-                            }
-                          }
-                          return false;
-                        }""")
+                        clicked = pg.evaluate("""() => { const closeTexts = new Set(['关闭', '×', '✕', '✖', '确定']); for (const e of document.querySelectorAll('button,div,span,a,i')) { const txt = (e.innerText || '').trim(); const cls = String(e.className || '');
+const aria = String(e.getAttribute && e.getAttribute('aria-label') || ''); if (closeTexts.has(txt) || /close/i.test(cls) || /close|关闭/i.test(aria)) { const r = e.getBoundingClientRect();
+if (r.width > 0 && r.height > 0 && r.width < 120 && r.height < 120) { e.click(); return true; } } } return false; }""")
                         if clicked:
                             time.sleep(0.35)
                             continue
@@ -2138,30 +1508,16 @@ class MagicKnightBot(StrategyMixin):
                         pg.locator("button:has-text('%s')" % c["text"]).first.click(timeout=4000)
                         time.sleep(0.8)
                         for _ in range(6):
-                            got = pg.evaluate("""() => {
-                              for (const btn of document.querySelectorAll('button')) {
-                                if (btn.disabled || btn.__botClaimed) continue;
-                                if ((btn.innerText || '').trim() !== '领取') continue;
-                                let boxText = '';
-                                let p = btn.parentElement;
-                                for (let i = 0; i < 3 && p; i++) {
-                                  if ((p.innerText || '').includes('奖励')) { boxText = p.innerText; break; }
-                                  p = p.parentElement;
-                                }
-                                btn.__botClaimed = true;
-                                btn.scrollIntoView({block: 'center'});
-                                btn.click();
-                                return boxText || 'ok';
-                              }
-                              return null;
-                            }""")
+                            got = pg.evaluate("""() => { for (const btn of document.querySelectorAll('button')) { if (btn.disabled || btn.__botClaimed) continue; if ((btn.innerText || '').trim() !== '领取') continue; let boxText = ''; let p = btn.parentElement;
+for (let i = 0; i < 3 && p; i++) { if ((p.innerText || '').includes('奖励')) { boxText = p.innerText; break; } p = p.parentElement; } btn.__botClaimed = true; btn.scrollIntoView({block: 'center'}); btn.click();
+return boxText || 'ok'; } return null; }""")
                             if not got:
                                 break
                             r_dict = {}
                             for m_r in re.finditer(r"([^\s:：x×\n]+)\s*[x×]\s*(\d+)", str(got)):
                                 r_dict[m_r.group(1)] = r_dict.get(m_r.group(1), 0) + int(m_r.group(2))
                             if r_dict:
-                                record_source_rewards(self.uid, self.nn, "achievement", r_dict)
+                                record_source_rewards(self.uid, self.nn, "achievement", r_dict, trigger="手动领奖" if manual else "自动领奖")
                                 for k, v in r_dict.items():
                                     total_ach_rewards[k] = total_ach_rewards.get(k, 0) + v
                             claimed_cnt += 1
@@ -2308,35 +1664,37 @@ class MagicKnightBot(StrategyMixin):
         except Exception:
             pass
         log("余额: coin=%s 免费次数=%s" % (self.coin, self.free_left))
+
+    def refresh_free_left(self, optimistic_dec=False):
+        """静默刷新当前剩余体力（leftDayFreeGameNum），接口异常时可乐观扣减 1 次"""
+        try:
+            res = self.page.evaluate(
+                """async (rid) => { try { const r = await fetch(`/japi/revenuenc/web/acthero/basics/panelInfo?rid=${rid}`, {credentials: 'include'}); const j = await r.json(); if (!j || j.error !== 0 || !j.data) return null;
+const cg = j.data.curGameInfo || {}; return { free: cg.leftDayFreeGameNum !== undefined && cg.leftDayFreeGameNum !== null ? Number(cg.leftDayFreeGameNum) : null,
+coin: j.data.coin !== undefined && j.data.coin !== null ? Number(j.data.coin) : null, }; } catch (e) { return null; } }""",
+                self.rid,
+            )
+            if isinstance(res, dict):
+                if res.get("free") is not None:
+                    self.free_left = int(res["free"])
+                if res.get("coin") is not None:
+                    self.coin = int(res["coin"])
+                return self.free_left
+        except Exception:
+            pass
+        if optimistic_dec and isinstance(self.free_left, (int, float)) and self.free_left > 0:
+            self.free_left = int(self.free_left) - 1
+        return self.free_left
         return self.coin
 
     def detect_pay_modal(self):
         """检测页面是否弹出了购买体力/兑换/鱼翅付费窗口（命中则返回特征描述，否则 None）。"""
         try:
-            return self.page.evaluate("""() => {
-              const sels = [
-                '[class*="StaminaPurchaseModal"]',
-                '[class*="CoinExchangeModal"]',
-                '[class*="PayModal"]',
-                '[class*="RechargeModal"]'
-              ];
-              for (const s of sels) {
-                for (const el of document.querySelectorAll(s)) {
-                  const st = getComputedStyle(el);
-                  if (st.display === 'none' || st.visibility === 'hidden') continue;
-                  const r = el.getBoundingClientRect();
-                  if (r.width > 100 && r.height > 80) {
-                    const txt = (el.innerText || '').trim().replace(/\\s+/g, ' ');
-                    if (txt) return 'modal:' + txt.slice(0, 60);
-                  }
-                }
-              }
-              const bodyTxt = (document.body && document.body.innerText) || '';
-              for (const kw of ['获取体力', '购买体力', '灵光短剑', '确认支付', '立即充值']) {
-                if (bodyTxt.includes(kw)) return 'kw:' + kw;
-              }
-              return null;
-            }""")
+            return self.page.evaluate("""() => { const sels = [
+'[class*="StaminaPurchaseModal"]', '[class*="CoinExchangeModal"]', '[class*="PayModal"]', '[class*="RechargeModal"]'
+]; for (const s of sels) { for (const el of document.querySelectorAll(s)) { const st = getComputedStyle(el); if (st.display === 'none' || st.visibility === 'hidden') continue; const r = el.getBoundingClientRect();
+if (r.width > 100 && r.height > 80) { const txt = (el.innerText || '').trim().replace(/\\s+/g, ' '); if (txt) return 'modal:' + txt.slice(0, 60); } } } const bodyTxt = (document.body && document.body.innerText) || '';
+for (const kw of ['获取体力', '购买体力', '灵光短剑', '确认支付', '立即充值']) { if (bodyTxt.includes(kw)) return 'kw:' + kw; } return null; }""")
         except Exception:
             return None
 
@@ -2655,33 +2013,12 @@ class MagicKnightBot(StrategyMixin):
     def _extract_settle_rewards(self):
         """从 fightStop 结算弹窗提取本局奖励明细 {道具名: 数量}"""
         try:
-            nodes = self.page.evaluate("""() => {
-              const s = cc.director.getScene(); let pp = null;
-              (function w(n){ if(pp||!n)return; if(n.name==='popupParent'){pp=n;return;} for(const c of (n.children||[]))w(c); })(s);
-              if (!pp) return [];
-              const pop = pp.children.find(c => c.name === 'fightStop' && c.activeInHierarchy);
-              if (!pop) return [];
-              const out = [];
-              (function walk(n, p, gp){
-                if (!n || !n.activeInHierarchy) return;
-                const pid = (p && (p.uuid || p._id || p.name)) ? String(p.uuid || p._id || p.name) : '';
-                const gpid = (gp && (gp.uuid || gp._id || gp.name)) ? String(gp.uuid || gp._id || gp.name) : '';
-                for (const c of (n.components||[])) {
-                  if (typeof c.string === 'string' && c.string.trim()) {
-                    let wx = 0, wy = 0;
-                    try {
-                      if (typeof n.convertToWorldSpaceAR === 'function' && window.cc && cc.v2) {
-                        const wp = n.convertToWorldSpaceAR(cc.v2(0, 0));
-                        wx = Number(wp.x || 0); wy = Number(wp.y || 0);
-                      }
-                    } catch(e) {}
-                    out.push({t: c.string.trim(), x: wx, y: wy, p: pid, gp: gpid});
-                  }
-                }
-                for (const ch of (n.children||[])) walk(ch, n, p);
-              })(pop, null, null);
-              return out;
-            }""")
+            nodes = self.page.evaluate("""() => { const s = cc.director.getScene(); let pp = null; (function w(n){ if(pp||!n)return; if(n.name==='popupParent'){pp=n;return;} for(const c of (n.children||[]))w(c); })(s); if (!pp) return [];
+const pop = pp.children.find(c => c.name === 'fightStop' && c.activeInHierarchy); if (!pop) return []; const out = []; (function walk(n, p, gp){ if (!n || !n.activeInHierarchy) return;
+const pid = (p && (p.uuid || p._id || p.name)) ? String(p.uuid || p._id || p.name) : ''; const gpid = (gp && (gp.uuid || gp._id || gp.name)) ? String(gp.uuid || gp._id || gp.name) : '';
+for (const c of (n.components||[])) { if (typeof c.string === 'string' && c.string.trim()) { let wx = 0, wy = 0; try { if (typeof n.convertToWorldSpaceAR === 'function' && window.cc && cc.v2) {
+const wp = n.convertToWorldSpaceAR(cc.v2(0, 0)); wx = Number(wp.x || 0); wy = Number(wp.y || 0); } } catch(e) {} out.push({t: c.string.trim(), x: wx, y: wy, p: pid, gp: gpid}); } }
+for (const ch of (n.children||[])) walk(ch, n, p); })(pop, null, null); return out; }""")
             return self._parse_settle_label_nodes(nodes)
         except Exception:
             return {}
@@ -3073,26 +2410,9 @@ class MagicKnightBot(StrategyMixin):
         """在首页静默查询英雄列表，返回 (main_hid, unlocked_heroes) 或 (None, [])。"""
         try:
             hcid = int(self.current_hcid or 4)
-            res = self.page.evaluate("""async ({rid, hcid}) => {
-              try {
-                const r = await fetch(`/japi/revenuenc/web/acthero/hero/list?activityId=0&rid=${rid}&hcid=${hcid}`, {credentials: 'include'});
-                const j = await r.json();
-                if (!j || j.error !== 0 || !j.data) return {ok: false};
-                const unlocked = [];
-                for (const it of (j.data.list || [])) {
-                  if (it && Number(it.unlockStatus) === 2 && it.hero && it.hero.hid) {
-                    unlocked.push({
-                      hid: Number(it.hero.hid),
-                      hcid: Number(it.hero.hcid || it.hcid || 0),
-                      level: Number(it.hero.level || 1),
-                    });
-                  }
-                }
-                return {ok: true, mainHid: Number(j.data.mainHid || 0), unlocked};
-              } catch (e) {
-                return {ok: false};
-              }
-            }""", {"rid": int(self.rid), "hcid": hcid})
+            res = self.page.evaluate("""async ({rid, hcid}) => { try { const r = await fetch(`/japi/revenuenc/web/acthero/hero/list?activityId=0&rid=${rid}&hcid=${hcid}`, {credentials: 'include'}); const j = await r.json();
+if (!j || j.error !== 0 || !j.data) return {ok: false}; const unlocked = []; for (const it of (j.data.list || [])) { if (it && Number(it.unlockStatus) === 2 && it.hero && it.hero.hid) { unlocked.push({
+hid: Number(it.hero.hid), hcid: Number(it.hero.hcid || it.hcid || 0), level: Number(it.hero.level || 1), }); } } return {ok: true, mainHid: Number(j.data.mainHid || 0), unlocked}; } catch (e) { return {ok: false}; } }""", {"rid": int(self.rid), "hcid": hcid})
             if res and res.get("ok"):
                 main_hid = int(res.get("mainHid") or 0)
                 unlocked = res.get("unlocked") or []
@@ -3113,23 +2433,8 @@ class MagicKnightBot(StrategyMixin):
         if not ctn:
             return False
         try:
-            res = self.page.evaluate("""async ({rid, hid, ctn}) => {
-              try {
-                const body = new URLSearchParams({
-                  ctn: String(ctn), activityId: '0', rid: String(rid), hid: String(hid),
-                });
-                const r = await fetch('/japi/revenuenc/web/acthero/hero/switchMain', {
-                  method: 'POST',
-                  credentials: 'include',
-                  headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                  body: body.toString(),
-                });
-                const j = await r.json();
-                return !!(j && j.error === 0);
-              } catch (e) {
-                return false;
-              }
-            }""", {"rid": int(self.rid), "hid": int(hid), "ctn": ctn})
+            res = self.page.evaluate("""async ({rid, hid, ctn}) => { try { const body = new URLSearchParams({ ctn: String(ctn), activityId: '0', rid: String(rid), hid: String(hid), }); const r = await fetch('/japi/revenuenc/web/acthero/hero/switchMain', {
+method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: body.toString(), }); const j = await r.json(); return !!(j && j.error === 0); } catch (e) { return false; } }""", {"rid": int(self.rid), "hid": int(hid), "ctn": ctn})
             if res:
                 self.current_hid = int(hid)
                 return True
@@ -3145,10 +2450,13 @@ class MagicKnightBot(StrategyMixin):
             if self.auto_claim_daily:
                 self.claim_daily_tasks()
             if self.auto_claim_week_ach or self.auto_claim_perm_ach or self.skill_strategy in ("weekly_achievement", "weekly_perm_optimal"):
-                self.claim_achievements(
-                    claim_week=self.auto_claim_week_ach,
-                    claim_perm=self.auto_claim_perm_ach,
-                )
+                eff_w, eff_p = self._resolve_ach_claim_flags(self.auto_claim_week_ach, self.auto_claim_perm_ach)
+                if eff_w or eff_p or self.skill_strategy in ("weekly_achievement", "weekly_perm_optimal"):
+                    self.claim_achievements(
+                        claim_week=eff_w,
+                        claim_perm=eff_p,
+                    )
+            self.refresh_stamp_balance(silent=True)
             self._reset_play_cycle()
             idx = 0
             fail = 0
@@ -3180,9 +2488,10 @@ class MagicKnightBot(StrategyMixin):
                     self.skill_strategy in ("weekly_achievement", "weekly_perm_optimal")
                     and not self.weekly_skill_counts
                 ):
+                    eff_w, eff_p = self._resolve_ach_claim_flags(self.auto_claim_week_ach, self.auto_claim_perm_ach)
                     self.claim_achievements(
-                        claim_week=self.auto_claim_week_ach,
-                        claim_perm=self.auto_claim_perm_ach,
+                        claim_week=eff_w,
+                        claim_perm=eff_p,
                     )
                 if self.effective_hero_strategy == "achievement_priority":
                     self.ensure_hero_for_weekly_achievement()
@@ -3250,13 +2559,24 @@ class MagicKnightBot(StrategyMixin):
                 if self.auto_claim_week_ach or self.auto_claim_perm_ach or self._manual_claim_ach_pending:
                     is_manual_pending = bool(self._manual_claim_ach_pending)
                     self._manual_claim_ach_pending = False
-                    self.claim_achievements(
-                        claim=True if is_manual_pending else None,
-                        claim_week=True if is_manual_pending else self.auto_claim_week_ach,
-                        claim_perm=True if is_manual_pending else self.auto_claim_perm_ach,
+                    eff_w, eff_p = self._resolve_ach_claim_flags(
+                        True if is_manual_pending else self.auto_claim_week_ach,
+                        True if is_manual_pending else self.auto_claim_perm_ach,
+                        is_manual=is_manual_pending,
                     )
+                    if eff_w or eff_p or self.skill_strategy in ("weekly_achievement", "weekly_perm_optimal"):
+                        self.claim_achievements(
+                            claim=True if is_manual_pending else None,
+                            claim_week=eff_w,
+                            claim_perm=eff_p,
+                        )
+                self.refresh_stamp_balance(silent=True)
+                self.refresh_free_left(optimistic_dec=True)
                 if self.rounds and idx >= self.rounds:
                     continue                 # 已是最后一局，不必等待
+                if self.free_left is not None and self.free_left <= 0:
+                    log_summary("每日体力已用完（剩余 0），自动结束挂机")
+                    break
                 if self._stop:
                     break
                 if self._stop_after_round:
@@ -3281,6 +2601,26 @@ class MagicKnightBot(StrategyMixin):
 
 def kill_stale_chrome():
     """按命令行精确匹配本 profile 的残留 chrome，避免 profile 被占用导致启动秒退"""
+    if sys.platform != "win32":
+        import signal
+        prof_norm = os.path.abspath(PROFILE)
+        try:
+            for pid_str in os.listdir("/proc"):
+                if not pid_str.isdigit():
+                    continue
+                pid = int(pid_str)
+                if pid == os.getpid():
+                    continue
+                try:
+                    with open(f"/proc/{pid}/cmdline", "rb") as f:
+                        cmd = f.read().decode("utf-8", errors="ignore")
+                    if prof_norm in cmd and any(k in cmd.lower() for k in ("chrome", "chromium", "msedge")):
+                        os.kill(pid, signal.SIGTERM)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return
     import subprocess
     ps1 = os.path.join(tempfile.gettempdir(), "kill_mf_chrome.ps1")
     try:
@@ -3335,6 +2675,9 @@ def open_login(timeout=900):
                 if uid and (uid != last_uid or nn != last_nn):
                     last_uid, last_nn = uid, nn
                     set_current_account(uid, nn)
+                    ck_header = "; ".join("%s=%s" % (k, v) for k, v in ck_map.items())
+                    if ck_header:
+                        save_douyu_cookie(uid, ck_header)
                     try:
                         pinfo = page.evaluate("""() => fetch(
                             'https://www.douyu.com/japi/revenuenc/web/acthero/basics/panelInfo',
@@ -3391,6 +2734,214 @@ def claim_achievement_rewards_standalone(rid=DEFAULT_RID):
         return b.claim_achievements(claim=True, manual=True)
     finally:
         b.stop()
+
+
+def _parse_rid(rid):
+    if hasattr(rid, "get"):
+        try:
+            rid = rid.get()
+        except Exception:
+            rid = None
+    s = str(rid or "").strip()
+    return int(s) if s.isdigit() and int(s) > 0 else DEFAULT_RID
+
+
+def fetch_backpack_stamp_http(rid=DEFAULT_RID, uid=None, timeout=15):
+    """待机纯 HTTP 静默查询陪伴印章余额（复用缓存 Cookie，无需启动浏览器）"""
+    import urllib.request
+    ck = get_saved_douyu_cookie(uid)
+    if not ck:
+        return None
+    rid_val = _parse_rid(rid)
+    api_url = "https://www.douyu.com/japi/prop/backpack/web/v5?rid=%d" % rid_val
+    panel_url = "https://www.douyu.com/pages/vibe-lab-act202608-game/home?rid=%d&isAnchorSide=0" % rid_val
+    try:
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "Cookie": ck,
+                "Referer": panel_url,
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict) or data.get("error") != 0:
+            return None
+        lst = (data.get("data") or {}).get("list")
+        if not isinstance(lst, list):
+            return None
+        for it in lst:
+            if isinstance(it, dict) and (it.get("id") == 3410 or it.get("name") == "陪伴印章"):
+                return max(0, int(it.get("count") or 0))
+        return 0
+    except Exception:
+        return None
+
+
+def query_backpack_stamp_silent(rid=DEFAULT_RID, uid=None, allow_browser_fallback=False):
+    """静默查询背包陪伴印章余额：优先纯 HTTP，必要时可退回无头 Chrome 刷新并缓存 Cookie"""
+    rid_val = _parse_rid(rid)
+    if not uid:
+        acc = get_login_account_info()
+        uid = (acc or {}).get("uid") or ""
+    cnt = fetch_backpack_stamp_http(rid=rid_val, uid=uid)
+    if cnt is not None:
+        if uid:
+            save_stamp_balance(uid, cnt)
+        return cnt
+    if not allow_browser_fallback or not has_login():
+        return None
+    try:
+        ensure_playwright_driver()
+        panel_url = "https://www.douyu.com/pages/vibe-lab-act202608-game/home?rid=%d&isAnchorSide=0" % rid_val
+        with sync_playwright() as pw:
+            ctx, _ = launch_persistent(pw, PROFILE, headless=True)
+            try:
+                pg = ctx.pages[0] if ctx.pages else ctx.new_page()
+                pg.goto(panel_url, wait_until="domcontentloaded", timeout=25000)
+                cookies = ctx.cookies("https://www.douyu.com")
+                ck_map = {c.get("name"): c.get("value") for c in (cookies or []) if c.get("name")}
+                ck_uid = str(ck_map.get("acf_uid") or uid or "").strip()
+                ck_header = "; ".join("%s=%s" % (k, v) for k, v in ck_map.items())
+                if ck_uid and ck_header:
+                    save_douyu_cookie(ck_uid, ck_header)
+                res = pg.evaluate(
+                    """async (r_id) => { try { const r = await fetch(`/japi/prop/backpack/web/v5?rid=${r_id}`, {credentials: 'include'}); const j = await r.json(); if (!j || j.error !== 0 || !j.data || !Array.isArray(j.data.list)) return null;
+const it = j.data.list.find(x => x && (Number(x.id) === 3410 || x.name === '陪伴印章')); return it ? Number(it.count || 0) : 0; } catch (e) { return null; } }""",
+                    rid_val,
+                )
+                if res is not None:
+                    val = max(0, int(res))
+                    if ck_uid:
+                        save_stamp_balance(ck_uid, val)
+                    return val
+            finally:
+                ctx.close()
+    except Exception as e:
+        log("[背包余额] 静默查询异常: %s" % str(e)[:120])
+    return None
+
+
+_DAILY_TASK_META = {
+    62291: ("每周签到 1 天", {"骑士币": 500}), 62292: ("每周签到 2 天", {"骑士币": 500}),
+    62293: ("每周签到 3 天", {"骑士币": 1000}), 62294: ("每周签到 4 天", {"骑士币": 1000}),
+    62295: ("每周签到 5 天", {"骑士币": 1000, "陪伴印章": 10}),
+    62296: ("每周签到 6 天", {"骑士币": 1500, "陪伴印章": 20}),
+    62297: ("每周签到 7 天", {"骑士币": 1500, "陪伴印章": 30}),
+    62298: ("每日开局 5 局", {"骑士币": 500}), 62299: ("每日开局 10 局", {"骑士币": 1000}),
+    62300: ("每日开局 15 局", {"骑士币": 1500}),
+    62305: ("每日过关 3 关", {"骑士币": 500, "陪伴印章": 20}),
+    62306: ("每日过关 5 关", {"骑士币": 800, "陪伴印章": 50}),
+    62307: ("每日过关 10 关", {"骑士币": 1200, "陪伴印章": 80}),
+    62308: ("每日过关 15 关", {"骑士币": 1000, "陪伴印章": 100}),
+    62309: ("每日过关 20 关", {"骑士币": 1500, "陪伴印章": 150}),
+    62310: ("每日过关 30 关", {"骑士币": 2000, "陪伴印章": 200}),
+    62311: ("每日过关 50 关", {"骑士币": 3000, "陪伴印章": 300}),
+}
+_ACH_STAMP_REWARD = {
+    311: {3: 50, 10: 100, 15: 200, 30: 300},
+    312: {3: 30, 10: 50, 20: 100, 30: 150},
+    313: {30: 2000, 50: 5000, 100: 10000, 200: 20000},
+    314: {30: 800, 50: 1500, 100: 3000, 200: 5000},
+}
+
+
+def _douyu_http_get_json(url, ck, rid, timeout=12):
+    import urllib.request
+    req = urllib.request.Request(url, headers={
+        "Cookie": ck,
+        "Referer": "https://www.douyu.com/pages/vibe-lab-act202608-game/home?rid=%d&isAnchorSide=0" % int(rid),
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def preview_claimable_rewards(kind="daily", rid=DEFAULT_RID, allow_browser_fallback=True):
+    """领取前只读爬取当前可领取的任务或成就奖励明细（不执行实际领取）"""
+    rid_val = _parse_rid(rid)
+    acc = get_login_account_info() or {}
+    uid = str(acc.get("uid") or "").strip()
+    ck = get_saved_douyu_cookie(uid)
+    if (not ck or not uid) and allow_browser_fallback and has_login():
+        query_backpack_stamp_silent(rid=rid_val, uid=uid, allow_browser_fallback=True)
+        acc = get_login_account_info() or {}
+        uid = str(acc.get("uid") or "").strip()
+        ck = get_saved_douyu_cookie(uid)
+    if not ck or not uid:
+        return {"ok": False, "message": "未获取到有效登录 Cookie，请先登录或开始一局后再试"}
+
+    items, total = [], {}
+    try:
+        if kind == "daily":
+            j = _douyu_http_get_json(
+                "https://www.douyu.com/japi/revenuenc/web/acthero/userTask/panelInfo?rid=%d&uid=%s" % (rid_val, uid),
+                ck, rid_val,
+            )
+            if not isinstance(j, dict) or j.get("error") != 0 or not j.get("data"):
+                return {"ok": False, "message": "查询每日任务接口失败，请稍后重试"}
+            seen = set()
+
+            def _scan(obj):
+                if isinstance(obj, list):
+                    for x in obj:
+                        _scan(x)
+                elif isinstance(obj, dict):
+                    if obj.get("taskId") is not None and int(float(obj.get("taskStatus") or 0)) == 2:
+                        tid = int(round(float(obj["taskId"])))
+                        t_type = int(float(obj.get("type") or obj.get("taskType") or 0))
+                        is_pay = (t_type == 2 and float(obj.get("total") or 0) >= 1000)
+                        if not is_pay and tid not in seen:
+                            seen.add(tid)
+                            title, r_dict = _DAILY_TASK_META.get(tid, (f"任务 #{tid}", {}))
+                            items.append({"title": title, "rewards": dict(r_dict)})
+                            _merge_rewards(total, r_dict)
+                        return
+                    for v in obj.values():
+                        _scan(v)
+
+            _scan(j["data"])
+            return {"ok": True, "kind": "daily", "count": len(items), "items": items, "total_rewards": total}
+
+        jw = _douyu_http_get_json(
+            "https://www.douyu.com/japi/revenuenc/web/acthero/collect/userListWeek?rid=%d&uid=%s" % (rid_val, uid),
+            ck, rid_val,
+        )
+        jp = _douyu_http_get_json(
+            "https://www.douyu.com/japi/revenuenc/web/acthero/collect/userList?rid=%d&uid=%s" % (rid_val, uid),
+            ck, rid_val,
+        )
+        w_lst = ((jw or {}).get("data") or {}).get("list") if isinstance(jw, dict) and jw.get("error") == 0 else []
+        p_lst = ((jp or {}).get("data") or {}).get("list") if isinstance(jp, dict) and jp.get("error") == 0 else []
+        if not isinstance(w_lst, list) and not isinstance(p_lst, list):
+            return {"ok": False, "message": "查询成就接口失败，请稍后重试"}
+        w_cnt = p_cnt = 0
+        for tag, lst in (("周成就", w_lst or []), ("永久成就", p_lst or [])):
+            for it in lst:
+                bt = int(float(it.get("bizType") or 0))
+                iid = int(float(it.get("id") or 0))
+                kind_lbl = "英雄" if bt in (311, 313) else "技能"
+                name_hint = StrategyMixin.HERO_INNATE_SKILL.get(iid, "") if bt in (311, 313) else ""
+                sub = f"{kind_lbl} #{iid}" + (f"({name_hint})" if name_hint else "")
+                for d in (it.get("detail") or []):
+                    if int(float(d.get("claim") or 0)) > 0:
+                        step = int(float(d.get("step") or 0))
+                        amt = (_ACH_STAMP_REWARD.get(bt) or {}).get(step, 0)
+                        r_dict = {"陪伴印章": amt} if amt > 0 else {}
+                        items.append({"title": f"[{tag}] {sub} · {step}次", "rewards": r_dict})
+                        _merge_rewards(total, r_dict)
+                        if tag == "周成就":
+                            w_cnt += 1
+                        else:
+                            p_cnt += 1
+        return {
+            "ok": True, "kind": "ach", "count": len(items),
+            "week_count": w_cnt, "perm_count": p_cnt,
+            "items": items, "total_rewards": total,
+        }
+    except Exception as e:
+        return {"ok": False, "message": "查询可领奖励失败：%s" % str(e)[:100]}
 
 
 def get_login_account_info():
@@ -3451,8 +3002,8 @@ if __name__ == "__main__":
     ap.add_argument("--hero-strategy", choices=["default", "achievement_priority"], default="default",
                     help="英雄选择策略：default=默认不切换，achievement_priority=成就优先切换未完成周成就英雄")
     ap.add_argument("--auto-claim-daily", action="store_true", help="自动领取每日任务奖励")
-    ap.add_argument("--round-mode", choices=["unlimited_coin", "unlimited_free", "custom"],
-                    default=None, help="局数模式：unlimited_coin / unlimited_free / custom")
+    ap.add_argument("--round-mode", choices=["unlimited_free", "custom"],
+                    default=None, help="局数模式：unlimited_free（耗尽每日体力）/ custom（自定义局数）")
     ap.add_argument("--gap-min", type=float, default=DEFAULT_GAP_MIN, help="两局之间随机等待下限（分钟），默认1")
     ap.add_argument("--gap-max", type=float, default=DEFAULT_GAP_MAX, help="两局之间随机等待上限（分钟），默认3")
     ap.add_argument("--play-min", type=float, default=DEFAULT_PLAY_MIN, help="连续对局时长下限（分钟），默认40")
