@@ -229,6 +229,9 @@ class AppController:
             "notify_sendkey": botmod.get_saved_notify_sendkey(),
             "notify_qmsg_key": botmod.get_saved_notify_qmsg_key(),
             "notify_qmsg_group": botmod.get_saved_notify_qmsg_group(),
+            "notify_pushplus_token": botmod.get_saved_notify_pushplus_token(),
+            "notify_pushplus_channel": botmod.get_saved_notify_pushplus_channel(),
+            "notify_detail_mode": botmod.get_saved_notify_detail_mode(),
             "notify_on_complete": botmod.get_saved_notify_on_complete(),
             "notify_on_error": botmod.get_saved_notify_on_error(),
             "auto_schedule_enabled": botmod.get_saved_auto_schedule_enabled(),
@@ -997,10 +1000,13 @@ class BridgeAPI:
             "minimize_to_tray": bool(cfg.get("minimize_to_tray", False)),
             "notify_on_stop": bool(cfg.get("notify_on_stop", False)),
             "notify_enabled": bool(cfg.get("notify_enabled", botmod.DEFAULT_NOTIFY_ENABLED)),
-            "notify_provider": cfg.get("notify_provider") if cfg.get("notify_provider") in ("serverchan", "qmsg") else botmod.DEFAULT_NOTIFY_PROVIDER,
+            "notify_provider": cfg.get("notify_provider") if cfg.get("notify_provider") in ("serverchan", "qmsg", "pushplus") else botmod.DEFAULT_NOTIFY_PROVIDER,
             "notify_sendkey": str(cfg.get("notify_sendkey") or "").strip() or None,
             "notify_qmsg_key": str(cfg.get("notify_qmsg_key") or "").strip() or None,
             "notify_qmsg_group": str(cfg.get("notify_qmsg_group") or "").strip() or None,
+            "notify_pushplus_token": str(cfg.get("notify_pushplus_token") or "").strip() or None,
+            "notify_pushplus_channel": str(cfg.get("notify_pushplus_channel") or botmod.DEFAULT_NOTIFY_PUSHPLUS_CHANNEL).strip(),
+            "notify_detail_mode": cfg.get("notify_detail_mode") if cfg.get("notify_detail_mode") in ("brief", "detail") else botmod.DEFAULT_NOTIFY_DETAIL_MODE,
             "notify_on_complete": bool(cfg.get("notify_on_complete", botmod.DEFAULT_NOTIFY_ON_COMPLETE)),
             "notify_on_error": bool(cfg.get("notify_on_error", botmod.DEFAULT_NOTIFY_ON_ERROR)),
             "auto_schedule_enabled": bool(cfg.get("auto_schedule_enabled", False)),
@@ -1024,20 +1030,27 @@ class BridgeAPI:
             "notify_on_stop": botmod.DEFAULT_NOTIFY_ON_STOP, "notify_enabled": botmod.DEFAULT_NOTIFY_ENABLED,
             "notify_provider": botmod.DEFAULT_NOTIFY_PROVIDER,
             "notify_sendkey": "", "notify_qmsg_key": "", "notify_qmsg_group": "",
+            "notify_pushplus_token": "", "notify_pushplus_channel": botmod.DEFAULT_NOTIFY_PUSHPLUS_CHANNEL,
+            "notify_detail_mode": botmod.DEFAULT_NOTIFY_DETAIL_MODE,
             "notify_on_complete": botmod.DEFAULT_NOTIFY_ON_COMPLETE,
             "notify_on_error": botmod.DEFAULT_NOTIFY_ON_ERROR, "auto_schedule_enabled": botmod.DEFAULT_AUTO_SCHEDULE_ENABLED,
         })
 
-    def test_push_notification(self, sendkey="", provider=None, qmsg_key="", qmsg_group=""):
+    def test_push_notification(self, sendkey="", provider=None, qmsg_key="", qmsg_group="",
+                               pushplus_token="", pushplus_channel="cmcc"):
         import notifier
         prov = str(provider or notifier.get_provider()).strip().lower()
-        if prov not in ("serverchan", "qmsg"):
+        if prov not in ("serverchan", "qmsg", "pushplus"):
             prov = "serverchan"
         is_qmsg = prov == "qmsg"
-        label = "Qmsg酱" if is_qmsg else "Server酱"
+        is_pp = prov == "pushplus"
+        label = "PushPlus" if is_pp else ("Qmsg酱" if is_qmsg else "Server酱")
+        ch_desc = "PushPlus（新消息 ClawBot / 微信）" if is_pp else ("Qmsg酱（QQ）" if is_qmsg else "Server酱（微信）")
         sk_arg = str(sendkey or "").strip() or None
         qk_arg = str(qmsg_key or "").strip() or None
         qg_arg = str(qmsg_group or "").strip() or None
+        pt_arg = str(pushplus_token or "").strip() or None
+        pc_arg = str(pushplus_channel or "cmcc").strip() or "cmcc"
 
         def _worker():
             try:
@@ -1045,7 +1058,7 @@ class BridgeAPI:
                     heading="✅ MagicKnightBot · 推送测试",
                     summary=f"如果你收到这条消息，说明 **{label} 推送** 配置正确！",
                     fields=[
-                        ("渠道", "Qmsg酱（QQ）" if is_qmsg else "Server酱（微信）"),
+                        ("渠道", ch_desc),
                         ("状态", "正常连接"),
                         ("时间", f"`{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`"),
                     ],
@@ -1058,6 +1071,8 @@ class BridgeAPI:
                     provider=prov,
                     qmsg_key=qk_arg,
                     qmsg_group=qg_arg,
+                    pushplus_token=pt_arg,
+                    pushplus_channel=pc_arg,
                     force=True,
                 )
                 if res.get("ok"):

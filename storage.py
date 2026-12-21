@@ -91,6 +91,9 @@ DEFAULT_NOTIFY_PROVIDER = "serverchan"
 DEFAULT_NOTIFY_SENDKEY = ""
 DEFAULT_NOTIFY_QMSG_KEY = ""
 DEFAULT_NOTIFY_QMSG_GROUP = ""
+DEFAULT_NOTIFY_PUSHPLUS_TOKEN = ""
+DEFAULT_NOTIFY_PUSHPLUS_CHANNEL = "cmcc"
+DEFAULT_NOTIFY_DETAIL_MODE = "detail"
 DEFAULT_NOTIFY_ON_COMPLETE = True
 DEFAULT_NOTIFY_ON_ERROR = True
 DEFAULT_AUTO_SCHEDULE_ENABLED = False
@@ -250,11 +253,11 @@ def get_saved_rid():
 
 def get_saved_notify_provider():
     p = str(_load_config_ro().get("notify_provider") or DEFAULT_NOTIFY_PROVIDER).strip().lower()
-    return p if p in ("serverchan", "qmsg") else DEFAULT_NOTIFY_PROVIDER
+    return p if p in ("serverchan", "qmsg", "pushplus") else DEFAULT_NOTIFY_PROVIDER
 
 def save_notify_provider(provider):
     p = str(provider or DEFAULT_NOTIFY_PROVIDER).strip().lower()
-    return update_config({"notify_provider": p if p in ("serverchan", "qmsg") else DEFAULT_NOTIFY_PROVIDER})
+    return update_config({"notify_provider": p if p in ("serverchan", "qmsg", "pushplus") else DEFAULT_NOTIFY_PROVIDER})
 
 def get_saved_notify_sendkey():
     return str(_load_config_ro().get("notify_sendkey") or "").strip()
@@ -276,6 +279,29 @@ def get_saved_notify_qmsg_group():
 def save_notify_qmsg_group(group):
     s = str(group or "").strip()
     return update_config({"notify_qmsg_group": s if s else None})
+
+def get_saved_notify_pushplus_token():
+    return str(_load_config_ro().get("notify_pushplus_token") or "").strip()
+
+def save_notify_pushplus_token(token):
+    s = str(token or "").strip()
+    return update_config({"notify_pushplus_token": s if s else None})
+
+def get_saved_notify_pushplus_channel():
+    c = str(_load_config_ro().get("notify_pushplus_channel") or DEFAULT_NOTIFY_PUSHPLUS_CHANNEL).strip()
+    return c if c else DEFAULT_NOTIFY_PUSHPLUS_CHANNEL
+
+def save_notify_pushplus_channel(channel):
+    c = str(channel or DEFAULT_NOTIFY_PUSHPLUS_CHANNEL).strip()
+    return update_config({"notify_pushplus_channel": c if c else DEFAULT_NOTIFY_PUSHPLUS_CHANNEL})
+
+def get_saved_notify_detail_mode():
+    m = str(_load_config_ro().get("notify_detail_mode") or DEFAULT_NOTIFY_DETAIL_MODE).strip().lower()
+    return m if m in ("brief", "detail") else DEFAULT_NOTIFY_DETAIL_MODE
+
+def save_notify_detail_mode(mode):
+    m = str(mode or DEFAULT_NOTIFY_DETAIL_MODE).strip().lower()
+    return update_config({"notify_detail_mode": m if m in ("brief", "detail") else DEFAULT_NOTIFY_DETAIL_MODE})
 
 def save_rid(rid):
     val = str(rid or "").strip()

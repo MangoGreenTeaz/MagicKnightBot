@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN"> <head> <meta charset="UTF-8" /> <meta name="viewport" content="width=device-width, initial-scale=1.0" /> <title>MagicKnightBot</title> <link rel="stylesheet" href="styles.css" />
+<html lang="zh-CN"> <head> <meta charset="UTF-8" /> <meta name="viewport" content="width=device-width, initial-scale=1.0" /> <title>MagicKnightBot</title> <link id="app-favicon" rel="icon" type="image/x-icon" href="/favicon.ico" /> <link rel="stylesheet" href="styles.css" />
 </head> <body> <div class="app-shell"> <header class="app-header"> <div class="header-left"> <img id="app-logo" class="app-logo" alt="Logo" /> <span class="app-title">MagicKnightBot</span> <span id="app-version" class="app-version mono">v0.0.2</span> </div>
 <div class="header-right"> <div id="stamp-pill" class="stamp-pill hidden" title="点击调整印章控领阈值"> <div id="stamp-pill-main" class="stamp-pill-main">
 <img id="header-stamp-icon" class="stamp-ico-sm" alt="" /> <span class="stamp-label">印章</span> <span id="stamp-count" class="stamp-count mono">--</span> <span id="stamp-limit-cap" class="stamp-limit-cap mono hidden"></span>
@@ -81,13 +81,14 @@
 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /> <polyline points="15 3 21 3 21 9" /> <line x1="10" y1="14" x2="21" y2="3" /> </svg> </button> </div> </div> </div> </div>
 <div id="tab-pane-notify" class="tab-pane"> <div class="section-heading"> <span>消息推送通知</span>
-<span class="help-tip" data-tip="• Server酱（微信）：支持 Markdown，免费版每日 5 条额度；留空自动读取 .env 中 SERVERCHAN_SENDKEY。&#10;• Qmsg酱（QQ）：每日 500 条，限流 1 条/3 秒，自动转纯文本；留空自动读取 .env 中 QMSG_KEY / QMSG_GROUP。">?</span> </div>
+<span class="help-tip" data-tip="• Server酱（微信）：支持 Markdown，免费版每日 5 条额度；留空读取 .env 中 SERVERCHAN_SENDKEY。&#10;• Qmsg酱（QQ）：每日 500 条，限流 1 条/3 秒，自动转纯文本；留空读取 .env 中 QMSG_KEY。&#10;• PushPlus：支持中国移动新消息 ClawBot（cmcc）、微信 ClawBot（clawbot）与微信公众号（wechat）；留空读取 .env 中 PUSHPLUS_TOKEN。">?</span> </div>
 <div class="pref-list"> <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-enabled" /> <span>启用消息推送通知</span> </label> <span class="pref-hint">关闭后不再发送任何推送</span> </div> </div>
 <div id="notify-fields-wrap" class="notify-fields-wrap">
 <div class="form-field notify-key-field"> <div class="form-label-row"> <label class="form-label" for="set-notify-provider">推送渠道</label> <span id="notify-test-hint" class="pref-hint notify-inline-hint">免费版每日 5 条额度</span> </div>
 <select id="set-notify-provider" class="select-ctrl">
   <option value="serverchan">Server酱（微信 · Markdown）</option>
   <option value="qmsg">Qmsg酱（QQ · 每日 500 条）</option>
+  <option value="pushplus">PushPlus（ClawBot / 微信）</option>
 </select> </div>
 <div id="notify-serverchan-fields" class="form-field notify-key-field"> <div class="form-label-row"> <label class="form-label" for="set-notify-sendkey">SendKey</label>
 <span class="help-tip" data-tip="留空则回退读取环境变量或本地 .env 中的 SERVERCHAN_SENDKEY；填写后优先使用此处配置的密钥。">?</span> </div>
@@ -118,8 +119,35 @@
 <span class="help-tip" data-tip="留空推送至已绑定的个人 QQ 私聊；填入群号则推送至该群（需先在 Qmsg 控制台绑定）。">?</span> </div>
 <input id="set-notify-qmsg-group" class="input-ctrl mono" type="text" placeholder="留空发个人私聊；填群号需先在 Qmsg 控制台绑定" /> </div>
 </div>
-<div class="full-divider notify-divider"></div> <div class="section-heading"> <span>触发场景</span> </div>
-<div class="pref-list"> <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-complete" /> <span>正常完成 / 体力耗尽</span> </label> <span class="pref-hint">一次挂机结束仅发 1 条</span> </div>
+<div id="notify-pushplus-fields" class="hidden">
+<div class="form-field notify-key-field"> <div class="form-label-row"> <label class="form-label" for="set-notify-pushplus-token">PushPlus Token</label>
+<span class="help-tip" data-tip="在 https://www.pushplus.plus/ 获取 Token；留空则读取环境变量 / .env 中的 PUSHPLUS_TOKEN。">?</span> </div>
+<div class="notify-key-row">
+  <div class="input-pwd-wrap">
+    <input id="set-notify-pushplus-token" class="input-ctrl input-pwd mono" type="password" placeholder="留空则读取环境变量 / .env 中的 PUSHPLUS_TOKEN" />
+    <button type="button" id="btn-toggle-pushplus-token" class="input-eye-btn" title="显示 / 隐藏 Token"></button>
+  </div>
+  <button type="button" id="btn-test-notify-pp" class="btn btn-test-ghost">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+    <span>测试推送</span>
+  </button>
+</div> </div>
+<div class="form-field notify-key-field"> <div class="form-label-row"> <label class="form-label" for="set-notify-pushplus-channel">发送渠道（channel）</label>
+<span class="help-tip" data-tip="• cmcc：中国移动 5G 消息「新消息 ClawBot」（免费，推荐使用 txt 模板完整展示正文）。&#10;• clawbot：微信 ClawBot 渠道（需先在官网绑定并主动发消息激活，使用 txt 模板）。&#10;• wechat：PushPlus 微信公众号渠道（支持 Markdown）。">?</span> </div>
+<select id="set-notify-pushplus-channel" class="select-ctrl">
+  <option value="cmcc">cmcc（新消息 ClawBot · 中国移动）</option>
+  <option value="clawbot">clawbot（微信 ClawBot）</option>
+  <option value="wechat">wechat（微信公众号 · Markdown）</option>
+</select> </div>
+</div>
+<div class="full-divider notify-divider"></div> <div class="section-heading"> <span>内容与触发</span> </div>
+<div class="pref-list">
+<div class="pref-row"> <label class="form-label" for="set-notify-detail-mode" style="margin:0;">推送内容风格</label>
+<select id="set-notify-detail-mode" class="select-ctrl" style="width:240px;height:32px;padding:4px 10px;">
+  <option value="detail">详细（含策略/收益列表/报错详情）</option>
+  <option value="brief">精简（账号/局数/陪伴印章）</option>
+</select> </div>
+<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-complete" /> <span>正常完成 / 体力耗尽</span> </label> <span class="pref-hint">一次挂机结束仅发 1 条</span> </div>
 <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-error" /> <span>异常报错 / 连续失败退出</span> </label> <span class="pref-hint">付费拦截有自动兜底，不发送推送</span> </div> </div>
 </div> </div>
 <div id="tab-pane-logs" class="tab-pane tab-pane-logs"> <div class="detail-log-toolbar"> <span id="detail-log-count" class="detail-log-count mono">共 0 / 1000 条</span>

@@ -1228,6 +1228,9 @@ class TestPropertiesAndInvariants(unittest.TestCase):
             with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/", headers=hdr), timeout=5) as r:
                 html = r.read().decode("utf-8")
                 self.assertIn("window.__MK_WEB_MODE__=true;", html)
+            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/favicon.ico", headers=hdr), timeout=5) as rf:
+                self.assertEqual(rf.status, 200)
+                self.assertIn("icon", rf.headers.get("Content-Type", ""))
             with self.assertRaises(urllib.error.HTTPError) as cm:
                 urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/../storage.py", headers=hdr), timeout=5)
             self.assertEqual(cm.exception.code, 404)
@@ -1344,6 +1347,88 @@ class TestPropertiesAndInvariants(unittest.TestCase):
                     botmod.LOGDIR = orig_logdir
         finally:
             ctrl.shutdown()
+
+    def test_prop_pushplus_clawbot_routing_and_template(self):
+        """PushPlus 路由：cmcc / clawbot 渠道自动用 txt 模板转纯文本，wechat 渠道保留 Markdown；code=200 判定成功，失败拼接 data 详情"""
+        import notifier
+        captured = []
+        orig_pp = notifier._send_pushplus
+        def _fake_pp(token, title, content, channel="cmcc", template="txt", timeout=10):
+            captured.append((token, title, content, channel, template))
+            return {"code": 200, "msg": "执行成功", "data": "ok"}
+        notifier._send_pushplus = _fake_pp
+        try:
+            md = "### 标题\n\n**加粗** 内容"
+            r0 = notifier.send_wechat("T", md, provider="pushplus", pushplus_token="PP_TOK", pushplus_channel="cmcc", force=True)
+            self.assertTrue(r0["ok"] and r0["provider"] == "pushplus")
+            self.assertEqual(captured[-1][3], "cmcc")
+            self.assertEqual(captured[-1][4], "txt")
+            self.assertNotIn("**", captured[-1][2])
+
+            r1 = notifier.send_wechat("T", md, provider="pushplus", pushplus_token="PP_TOK", pushplus_channel="clawbot", force=True)
+            self.assertTrue(r1["ok"] and r1["provider"] == "pushplus")
+            self.assertEqual(captured[-1][3], "clawbot")
+            self.assertEqual(captured[-1][4], "txt")
+            self.assertNotIn("**", captured[-1][2])
+
+            r2 = notifier.send_wechat("T", md, provider="pushplus", pushplus_token="PP_TOK", pushplus_channel="wechat", force=True)
+            self.assertTrue(r2["ok"])
+            self.assertEqual(captured[-1][3], "wechat")
+            self.assertEqual(captured[-1][4], "markdown")
+            self.assertIn("**加粗**", captured[-1][2])
+
+            notifier._send_pushplus = lambda *a, **kw: {"code": 999, "msg": "服务端验证错误", "data": "未绑定微信ClawBot"}
+            r_err = notifier.send_wechat("T", md, provider="pushplus", pushplus_token="PP_TOK", pushplus_channel="clawbot", force=True)
+            self.assertFalse(r_err["ok"])
+            self.assertIn("未绑定微信ClawBot", r_err["message"])
+
+            skip = notifier.send_wechat("T", md, provider="pushplus", pushplus_token="", force=True)
+            self.assertFalse(skip["ok"])
+            self.assertTrue(skip["skipped"])
+        finally:
+            notifier._send_pushplus = orig_pp
+
+    def test_prop_notify_detail_mode_brief_and_detail(self):
+        """推送内容风格：brief 不含房间号且仅显示陪伴印章，detail 含完整字段且不含每局明细"""
+        b = botmod.MagicKnightBot(rid=84452)
+        b.nn = "TestUser"
+        b.uid = "943038187"
+        sent = []
+        orig_send = botmod._send_wechat
+        orig_mode = botmod.get_saved_notify_detail_mode
+        orig_stats = botmod.get_current_account_stats
+        orig_bal = botmod.get_saved_stamp_balance
+        botmod._send_wechat = lambda title, desp, **kw: sent.append((title, desp, kw.get("event")))
+        botmod.get_current_account_stats = lambda: {
+            "battle_count": 10,
+            "rewards_total": {"陪伴印章": 120, "骑士币": 350},
+            "battles": [{"round": 1, "duration_sec": 60}],
+        }
+        botmod.get_saved_stamp_balance = lambda: {"count": 1280}
+        try:
+            botmod.get_saved_notify_detail_mode = lambda: "brief"
+            b._notify_md("T", "H", "完成", round_idx=10, event="complete")
+            self.assertIn("账号：TestUser", sent[-1][1])
+            self.assertIn("陪伴印章：1,280 枚（今日 +120）", sent[-1][1])
+            self.assertNotIn("84452", sent[-1][1])
+            self.assertNotIn("骑士币", sent[-1][1])
+
+            b._notify_md("T", "H", "加载超时", error_text="line1\nRuntimeError: boom", event="error")
+            self.assertIn("原因：加载超时", sent[-1][1])
+            self.assertNotIn("84452", sent[-1][1])
+            self.assertNotIn("line1", sent[-1][1])
+
+            botmod.get_saved_notify_detail_mode = lambda: "detail"
+            b._notify_md("T", "H", "完成", round_idx=10, event="complete")
+            self.assertIn("84452", sent[-1][1])
+            self.assertIn("骑士币", sent[-1][1])
+            self.assertIn("陪伴印章", sent[-1][1])
+            self.assertNotIn("每局明细", sent[-1][1])
+        finally:
+            botmod._send_wechat = orig_send
+            botmod.get_saved_notify_detail_mode = orig_mode
+            botmod.get_current_account_stats = orig_stats
+            botmod.get_saved_stamp_balance = orig_bal
 
 
 if __name__ == "__main__":

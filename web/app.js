@@ -92,7 +92,7 @@ function shortBattleStrategy(raw) {
   const s = String(raw || "默认配置").trim();
   return s.replace(/（[^）]*）/g, "").replace(/\([^)]*\)/g, "").replace(/\s*\/\s*/g, " · ").replace(/\s+/g, " ").trim() || s;
 }
-function renderHeader() { if (state.icons.logo) { $("app-logo").src = state.icons.logo; } const stampIcon = state.icons.reward_icons["陪伴印章"]; if (stampIcon) {
+function renderHeader() { if (state.icons.logo) { $("app-logo").src = state.icons.logo; const fav = $("app-favicon"); if (fav && fav.getAttribute("href") !== state.icons.logo) fav.setAttribute("href", state.icons.logo); } const stampIcon = state.icons.reward_icons["陪伴印章"]; if (stampIcon) {
 $("header-stamp-icon").src = stampIcon; } const showStamp = Boolean(state.config.show_header_stamp) && state.account.logged_in; const pill = $("stamp-pill"); pill.classList.toggle("hidden", !showStamp);
 const limitOn = Boolean(state.config.stamp_limit_enabled);
 const thresh = Math.max(0, parseInt(state.config.stamp_limit_threshold, 10) || 2000);
@@ -225,11 +225,13 @@ $("set-auto-schedule").checked = Boolean(cfg.auto_schedule_enabled);
 function syncNotifyProviderUI() {
   const prov = ($("set-notify-provider") && $("set-notify-provider").value) || "serverchan";
   const isQmsg = prov === "qmsg";
-  $("notify-serverchan-fields").classList.toggle("hidden", isQmsg);
+  const isPp = prov === "pushplus";
+  $("notify-serverchan-fields").classList.toggle("hidden", isQmsg || isPp);
   $("notify-qmsg-fields").classList.toggle("hidden", !isQmsg);
-  $("notify-test-hint").textContent = isQmsg
-    ? "每日 500 条 · 每 3 秒最多 1 次"
-    : "免费版每日 5 条额度";
+  $("notify-pushplus-fields").classList.toggle("hidden", !isPp);
+  $("notify-test-hint").textContent = isPp
+    ? "cmcc 为中国移动 5G 消息 ClawBot"
+    : (isQmsg ? "每日 500 条 · 每 3 秒最多 1 次" : "免费版每日 5 条额度");
   const enabled = Boolean($("set-notify-enabled").checked);
   $("notify-fields-wrap").classList.toggle("disabled", !enabled);
 }
@@ -239,15 +241,21 @@ function syncStampLimitInline() {
   $("set-stamp-threshold").disabled = !on;
 }
 $("set-notify-enabled").checked = cfg.notify_enabled !== false;
-$("set-notify-provider").value = cfg.notify_provider === "qmsg" ? "qmsg" : "serverchan";
+$("set-notify-provider").value = (cfg.notify_provider === "qmsg" || cfg.notify_provider === "pushplus") ? cfg.notify_provider : "serverchan";
 $("set-notify-sendkey").value = cfg.notify_sendkey || "";
 $("set-notify-qmsg-key").value = cfg.notify_qmsg_key || "";
 $("set-notify-qmsg-group").value = cfg.notify_qmsg_group || "";
+$("set-notify-pushplus-token").value = cfg.notify_pushplus_token || "";
+$("set-notify-pushplus-channel").value = cfg.notify_pushplus_channel || "cmcc";
+$("set-notify-detail-mode").value = cfg.notify_detail_mode === "brief" ? "brief" : "detail";
 $("btn-toggle-sendkey").innerHTML = $("set-notify-sendkey").type === "password" ? EYE_OPEN_SVG : EYE_OFF_SVG;
 $("btn-toggle-qmsg-key").innerHTML = $("set-notify-qmsg-key").type === "password" ? EYE_OPEN_SVG : EYE_OFF_SVG;
+$("btn-toggle-pushplus-token").innerHTML = $("set-notify-pushplus-token").type === "password" ? EYE_OPEN_SVG : EYE_OFF_SVG;
 syncNotifyProviderUI();
 syncStampLimitInline();
 syncCustomSelect($("set-notify-provider"));
+syncCustomSelect($("set-notify-pushplus-channel"));
+syncCustomSelect($("set-notify-detail-mode"));
 $("set-notify-complete").checked = cfg.notify_on_complete !== false;
 $("set-notify-error").checked = cfg.notify_on_error !== false;
 const acc = state.account; $("sys-account-val").textContent = acc.logged_in
@@ -275,6 +283,9 @@ notify_provider: $("set-notify-provider").value || "serverchan",
 notify_sendkey: ($("set-notify-sendkey").value || "").trim(),
 notify_qmsg_key: ($("set-notify-qmsg-key").value || "").trim(),
 notify_qmsg_group: ($("set-notify-qmsg-group").value || "").trim(),
+notify_pushplus_token: ($("set-notify-pushplus-token").value || "").trim(),
+notify_pushplus_channel: $("set-notify-pushplus-channel").value || "cmcc",
+notify_detail_mode: $("set-notify-detail-mode").value === "brief" ? "brief" : "detail",
 notify_on_complete: $("set-notify-complete").checked, notify_on_error: $("set-notify-error").checked, auto_schedule_enabled: $("set-auto-schedule").checked, };
 const res = await api()?.save_config(payload); if (res && res.config) { state.config = res.config; if (typeof res.stamp_warn === "boolean") state.stamp.warn = res.stamp_warn; renderHeader(); renderConsole();
 closeSettings(); showToast("设置已保存"); } } function rewardBadgeClass(name) { if (name === "陪伴印章") return "stamp"; if (name === "英雄碎片") return "frag"; if (name === "个人额外亲密度buff") return "rose"; return ""; }
@@ -437,12 +448,15 @@ $("set-notify-enabled").onchange = () => {
   $("notify-fields-wrap").classList.toggle("disabled", !$("set-notify-enabled").checked);
 };
 $("set-notify-provider").onchange = () => {
-  const isQmsg = $("set-notify-provider").value === "qmsg";
-  $("notify-serverchan-fields").classList.toggle("hidden", isQmsg);
+  const prov = $("set-notify-provider").value || "serverchan";
+  const isQmsg = prov === "qmsg";
+  const isPp = prov === "pushplus";
+  $("notify-serverchan-fields").classList.toggle("hidden", isQmsg || isPp);
   $("notify-qmsg-fields").classList.toggle("hidden", !isQmsg);
-  $("notify-test-hint").textContent = isQmsg
-    ? "每日 500 条 · 每 3 秒最多 1 次"
-    : "免费版每日 5 条额度";
+  $("notify-pushplus-fields").classList.toggle("hidden", !isPp);
+  $("notify-test-hint").textContent = isPp
+    ? "cmcc 为中国移动 5G 消息 ClawBot"
+    : (isQmsg ? "每日 500 条 · 每 3 秒最多 1 次" : "免费版每日 5 条额度");
 };
 $("btn-toggle-sendkey").onclick = () => {
   const inp = $("set-notify-sendkey"); const show = inp.type === "password";
@@ -454,8 +468,13 @@ $("btn-toggle-qmsg-key").onclick = () => {
   inp.type = show ? "text" : "password";
   $("btn-toggle-qmsg-key").innerHTML = show ? EYE_OFF_SVG : EYE_OPEN_SVG;
 };
+$("btn-toggle-pushplus-token").onclick = () => {
+  const inp = $("set-notify-pushplus-token"); const show = inp.type === "password";
+  inp.type = show ? "text" : "password";
+  $("btn-toggle-pushplus-token").innerHTML = show ? EYE_OFF_SVG : EYE_OPEN_SVG;
+};
 const _setTestPushBusy = (busy) => {
-  ["btn-test-notify-sc", "btn-test-notify-qmsg"].forEach((id) => {
+  ["btn-test-notify-sc", "btn-test-notify-qmsg", "btn-test-notify-pp"].forEach((id) => {
     const b = $(id); if (!b) return;
     b.disabled = busy;
     const sp = b.querySelector("span");
@@ -470,9 +489,12 @@ window.resetTestPushButtons = () => {
 const _handleTestPush = async () => {
   const prov = $("set-notify-provider").value || "serverchan";
   const isQmsg = prov === "qmsg";
-  const tip = isQmsg
-    ? "将通过 Qmsg酱向你的 QQ 发送 1 条测试消息（每日 500 条额度），确定继续吗？"
-    : "将通过 Server酱发送 1 条测试消息（消耗当日 1 条免费额度），确定继续吗？";
+  const isPp = prov === "pushplus";
+  const tip = isPp
+    ? "将通过 PushPlus 发送 1 条测试消息，确定继续吗？"
+    : (isQmsg
+      ? "将通过 Qmsg酱向你的 QQ 发送 1 条测试消息（每日 500 条额度），确定继续吗？"
+      : "将通过 Server酱发送 1 条测试消息（消耗当日 1 条免费额度），确定继续吗？");
   const ok = await showDialog({ title: "确认发送测试通知", message: tip, confirmText: "发送测试", cancelText: "取消" });
   if (!ok) return;
   _setTestPushBusy(true);
@@ -484,11 +506,13 @@ const _handleTestPush = async () => {
       prov,
       ($("set-notify-qmsg-key").value || "").trim(),
       ($("set-notify-qmsg-group").value || "").trim(),
+      ($("set-notify-pushplus-token").value || "").trim(),
+      $("set-notify-pushplus-channel").value || "cmcc",
     );
     if (res && !res.async) {
       window.resetTestPushButtons();
       if (res.ok) showToast(isQmsg ? "测试通知已发送，请查收 QQ" : "测试通知已发送，请查收微信");
-      else showToast((res && res.message) || (isQmsg ? "发送失败，请检查 Qmsg API Key" : "发送失败，请检查 SendKey"));
+      else showToast((res && res.message) || "发送失败，请检查密钥配置");
     }
   } catch (_) {
     window.resetTestPushButtons();
@@ -497,6 +521,7 @@ const _handleTestPush = async () => {
 };
 $("btn-test-notify-sc").onclick = _handleTestPush;
 $("btn-test-notify-qmsg").onclick = _handleTestPush;
+$("btn-test-notify-pp").onclick = _handleTestPush;
 $("btn-shot-x").onclick = () => $("shot-backdrop").classList.add("hidden");
 $("btn-shot-close").onclick = () => $("shot-backdrop").classList.add("hidden");
 $("btn-view-timeout-shot").onclick = async () => {

@@ -159,6 +159,19 @@ def create_server(host="0.0.0.0", port=8765, user=None, password=None, allow_no_
                     cur_seq = ev_seq[0]
                 return self._send_json({"seq": cur_seq, "batches": items})
 
+            if path == "/favicon.ico":
+                ico_path = os.path.join(ROOT, "game_data", "icon.ico")
+                if os.path.isfile(ico_path):
+                    with open(ico_path, "rb") as f:
+                        ico = f.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/x-icon")
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.send_header("Content-Length", str(len(ico)))
+                    self.end_headers()
+                    self.wfile.write(ico)
+                    return
+
             rel = "index.html" if path in ("/", "") else path.lstrip("/")
             base_dir = os.path.normpath(_STATIC_DIR)
             full = os.path.normpath(os.path.join(base_dir, rel))

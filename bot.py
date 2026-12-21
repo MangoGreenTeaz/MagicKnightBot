@@ -83,8 +83,12 @@ from storage import (  # noqa: F401
     get_saved_notify_enabled, save_notify_enabled, get_saved_notify_provider, save_notify_provider,
     get_saved_notify_sendkey, save_notify_sendkey, get_saved_notify_qmsg_key, save_notify_qmsg_key,
     get_saved_notify_qmsg_group, save_notify_qmsg_group,
+    get_saved_notify_pushplus_token, save_notify_pushplus_token,
+    get_saved_notify_pushplus_channel, save_notify_pushplus_channel,
+    get_saved_notify_detail_mode, save_notify_detail_mode,
     get_saved_notify_on_complete, save_notify_on_complete, get_saved_notify_on_error, save_notify_on_error,
     DEFAULT_NOTIFY_PROVIDER, DEFAULT_NOTIFY_QMSG_KEY, DEFAULT_NOTIFY_QMSG_GROUP,
+    DEFAULT_NOTIFY_PUSHPLUS_TOKEN, DEFAULT_NOTIFY_PUSHPLUS_CHANNEL, DEFAULT_NOTIFY_DETAIL_MODE,
     get_saved_auto_schedule_enabled, save_auto_schedule_enabled, get_saved_gap, save_gap, _get_saved_range, _save_range,
     get_saved_play_duration, save_play_duration, get_saved_rest_duration, save_rest_duration,
     get_saved_round_mode, save_round_mode, get_saved_custom_rounds, save_custom_rounds, get_saved_theme_mode, save_theme_mode,
@@ -2290,22 +2294,61 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
         return False
 
     def _notify_md(self, title, heading, summary, round_idx=None, error_text="", event="complete", short=""):
-        acc = f"{self.nn} (`{self.uid}`)" if (self.nn and self.uid) else (self.nn or (f"`{self.uid}`" if self.uid else "未知账号"))
-        mode_lbl = "无敌" if getattr(self, "god", False) else ("限伤" if getattr(self, "limit_dmg", False) else "普通")
-        strat_map = {"default": "默认", "weekly_achievement": "周成就优先", "weekly_perm_optimal": "成就双修"}
-        strat_lbl = strat_map.get(getattr(self, "strategy", "default"), "默认")
+        detail_mode = "detail"
+        try:
+            detail_mode = get_saved_notify_detail_mode()
+        except Exception:
+            pass
         st = {}
         try:
             st = get_current_account_stats() or {}
         except Exception:
             pass
-        stamp_txt = None
+        bal_cnt = None
         try:
             bal = get_saved_stamp_balance()
             if bal and bal.get("count") is not None:
-                stamp_txt = f"**{int(bal['count']):,}** 枚"
+                bal_cnt = int(bal["count"])
         except Exception:
             pass
+
+        if detail_mode == "brief":
+            plain_acc = str(self.nn or self.uid or "未知账号").strip()
+            lines = [f"账号：{plain_acc}"]
+            if event == "complete":
+                round_parts = []
+                if round_idx is not None:
+                    round_parts.append(f"本轮 {int(round_idx)} 局")
+                if st.get("battle_count") is not None:
+                    round_parts.append(f"今日 {int(st['battle_count'])} 场")
+                if round_parts:
+                    lines.append(" | ".join(round_parts))
+                rew_total = st.get("rewards_total") if isinstance(st.get("rewards_total"), dict) else {}
+                earned_stamp = rew_total.get("陪伴印章")
+                has_earned = isinstance(earned_stamp, (int, float)) and earned_stamp > 0
+                earned_str = f"今日 +{int(earned_stamp):,}" if has_earned else ""
+                if bal_cnt is not None and earned_str:
+                    lines.append(f"陪伴印章：{bal_cnt:,} 枚（{earned_str}）")
+                elif bal_cnt is not None:
+                    lines.append(f"陪伴印章：{bal_cnt:,} 枚")
+                elif earned_str:
+                    lines.append(f"陪伴印章：{earned_str}")
+            else:
+                reason = str(summary or "").replace("**", "").replace("`", "").strip()
+                if not reason and error_text:
+                    reason = str(error_text).strip().splitlines()[-1][:120]
+                if reason:
+                    lines.append(f"原因：{reason}")
+            desp = "\n".join(lines)
+            opts = {"short": short[:60]} if short else None
+            _send_wechat(title, desp, options=opts, log_fn=log, event=event)
+            return
+
+        acc = f"{self.nn} (`{self.uid}`)" if (self.nn and self.uid) else (self.nn or (f"`{self.uid}`" if self.uid else "未知账号"))
+        mode_lbl = "无敌" if getattr(self, "god", False) else ("限伤" if getattr(self, "limit_dmg", False) else "普通")
+        strat_map = {"default": "默认", "weekly_achievement": "周成就优先", "weekly_perm_optimal": "成就双修"}
+        strat_lbl = strat_map.get(getattr(self, "strategy", "default"), "默认")
+        stamp_txt = f"**{bal_cnt:,}** 枚" if bal_cnt is not None else None
         fields = [
             ("账号", acc),
             ("房间号", f"`{self.rid}`"),

@@ -87,6 +87,28 @@ def get_qmsg_group():
     return str(os.environ.get("QMSG_GROUP") or "").strip()
 
 
+def get_pushplus_token():
+    try:
+        import storage
+        cfg_t = storage.get_saved_notify_pushplus_token()
+        if cfg_t:
+            return cfg_t
+    except Exception:
+        pass
+    _load_dotenv_once()
+    return str(os.environ.get("PUSHPLUS_TOKEN") or "").strip()
+
+
+def get_pushplus_channel():
+    try:
+        import storage
+        return storage.get_saved_notify_pushplus_channel()
+    except Exception:
+        pass
+    _load_dotenv_once()
+    return str(os.environ.get("PUSHPLUS_CHANNEL") or "cmcc").strip() or "cmcc"
+
+
 def should_notify(event="complete"):
     try:
         import storage
@@ -251,16 +273,75 @@ def _send_qmsg(key, msg, group="", timeout=10):
             return {"success": False, "code": e.code, "message": raw or str(e)}
 
 
+def _send_pushplus(token, title, content, channel="cmcc", template="txt", timeout=10):
+    url = "https://www.pushplus.plus/send"
+    payload = {
+        "token": str(token).strip(),
+        "title": str(title),
+        "content": str(content),
+        "template": str(template or "txt"),
+        "channel": str(channel or "cmcc"),
+    }
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/json; charset=utf-8"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "ignore")
+        try:
+            return json.loads(raw)
+        except Exception:
+            return {"code": e.code, "msg": raw or str(e)}
+
+
 def send_wechat(title, desp="", options=None, sendkey=None, log_fn=None, event=None, force=False,
-                provider=None, qmsg_key=None, qmsg_group=None):
-    """按当前推送渠道发送通知（Server酱微信 / Qmsg酱 QQ）；未配置或开关关闭时静默跳过，永不抛出异常。"""
+                provider=None, qmsg_key=None, qmsg_group=None, pushplus_token=None, pushplus_channel=None):
+    """按当前推送渠道发送通知（Server酱微信 / Qmsg酱 QQ / PushPlus ClawBot）；未配置或开关关闭时静默跳过，永不抛出异常。"""
     if not force and event and not should_notify(event):
         return {"ok": False, "skipped": True, "message": f"已关闭 {event} 通知"}
     prov = str(provider if provider is not None else get_provider()).strip().lower()
-    if prov not in ("serverchan", "qmsg"):
+    if prov not in ("serverchan", "qmsg", "pushplus"):
         prov = "serverchan"
-    clean_title = re.sub(r"[\r\n]+", " ", str(title or "魔法骑士通知")).strip()[:120] or "魔法骑士通知"
+    clean_title = re.sub(r"[\r\n]+", " ", str(title or "MagicKnightBot 通知")).strip()[:120] or "MagicKnightBot 通知"
     clean_desp = str(desp or "")
+
+    if prov == "pushplus":
+        tok = str(pushplus_token if pushplus_token is not None else get_pushplus_token()).strip()
+        ch = str(pushplus_channel if pushplus_channel is not None else get_pushplus_channel()).strip() or "cmcc"
+        if not tok or "xxxx" in tok:
+            return {"ok": False, "skipped": True, "provider": "pushplus", "message": "未配置 PushPlus Token（PUSHPLUS_TOKEN）"}
+        # 官方文档建议 cmcc（中国移动新消息 ClawBot）与 clawbot（微信 ClawBot）均使用 txt 模板以展示完整正文
+        ch_low = ch.lower()
+        use_txt = ch_low in ("cmcc", "clawbot") or "clawbot" in ch_low
+        tpl = "txt" if use_txt else "markdown"
+        body = markdown_to_plain(clean_desp, max_len=3000) if use_txt else clean_desp
+        if not body:
+            body = clean_title
+        try:
+            res = _send_pushplus(tok, clean_title, body, channel=ch, template=tpl)
+            ok = isinstance(res, dict) and int(res.get("code", -1)) == 200
+            if not ok and log_fn:
+                log_fn(f"[PushPlus] 推送失败: {res}")
+            msg = ""
+            if isinstance(res, dict):
+                msg = str(res.get("msg") or "").strip()
+                detail = res.get("data")
+                if not ok and isinstance(detail, str) and detail.strip() and detail.strip() not in msg:
+                    msg = f"{msg}：{detail.strip()}" if msg else detail.strip()
+            return {
+                "ok": ok, "skipped": False, "provider": "pushplus",
+                "response": res, "message": msg,
+            }
+        except Exception as e:
+            if log_fn:
+                log_fn(f"[PushPlus] 推送异常: {e}")
+            return {"ok": False, "skipped": False, "provider": "pushplus", "message": str(e)}
 
     if prov == "qmsg":
         qk = str(qmsg_key if qmsg_key is not None else get_qmsg_key()).strip()
