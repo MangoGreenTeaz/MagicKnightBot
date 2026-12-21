@@ -57,6 +57,10 @@ DEFAULT_HEADLESS_MODE = False
 DEFAULT_SHOW_HEADER_STAMP = True
 DEFAULT_MINIMIZE_TO_TRAY = False
 DEFAULT_NOTIFY_ON_STOP = False
+DEFAULT_NOTIFY_ENABLED = True
+DEFAULT_NOTIFY_SENDKEY = ""
+DEFAULT_NOTIFY_ON_COMPLETE = True
+DEFAULT_NOTIFY_ON_ERROR = True
 DEFAULT_AUTO_SCHEDULE_ENABLED = False
 DEFAULT_STAMP_LIMIT_ENABLED = False
 DEFAULT_STAMP_LIMIT_THRESHOLD = 2000
@@ -166,6 +170,9 @@ _BOOL_FIELDS = {
     "show_header_stamp": DEFAULT_SHOW_HEADER_STAMP,
     "minimize_to_tray": DEFAULT_MINIMIZE_TO_TRAY,
     "notify_on_stop": DEFAULT_NOTIFY_ON_STOP,
+    "notify_enabled": DEFAULT_NOTIFY_ENABLED,
+    "notify_on_complete": DEFAULT_NOTIFY_ON_COMPLETE,
+    "notify_on_error": DEFAULT_NOTIFY_ON_ERROR,
     "auto_schedule_enabled": DEFAULT_AUTO_SCHEDULE_ENABLED,
     "stamp_limit_enabled": DEFAULT_STAMP_LIMIT_ENABLED,
 }
@@ -208,6 +215,13 @@ for _k, (_allowed, _d) in _ENUM_FIELDS.items():
 def get_saved_rid():
     raw = str(_load_config_ro().get("rid") or "").strip()
     return raw if (raw.isdigit() and int(raw) > 0) else ""
+
+def get_saved_notify_sendkey():
+    return str(_load_config_ro().get("notify_sendkey") or "").strip()
+
+def save_notify_sendkey(sendkey):
+    s = str(sendkey or "").strip()
+    return update_config({"notify_sendkey": s if s else None})
 
 def save_rid(rid):
     val = str(rid or "").strip()
@@ -710,7 +724,7 @@ def get_saved_douyu_cookie(uid=None):
 
 def save_douyu_cookie(uid, cookie_header):
     uid_key, ck = str(uid or "").strip(), str(cookie_header or "").strip()
-    if not uid_key or uid_key == "default" or not ck:
+    if not uid_key or uid_key == "default":
         return
     p = _cookie_cache_file()
     raw = {}
@@ -722,6 +736,11 @@ def save_douyu_cookie(uid, cookie_header):
                 raw = old
     except Exception:
         pass
+    if not ck:
+        if uid_key in raw:
+            raw.pop(uid_key, None)
+            _atomic_write_json(p, raw, indent=None)
+        return
     if raw.get(uid_key) != ck:
         raw[uid_key] = ck
         _atomic_write_json(p, raw, indent=None)

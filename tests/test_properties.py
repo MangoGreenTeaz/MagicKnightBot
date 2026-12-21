@@ -700,13 +700,14 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         self.assertEqual(switched_to2, [1002])
 
     def test_prop_hourly_auto_schedule(self):
-        """验证每小时 05 分定时自动挂机检查：未启用/非05分/已满30局跳过，未满30局自动开局且同小时不重复触发"""
+        """验证每小时 05 分定时自动挂机检查：优先查询服务端剩余体力，失败时回退本地上限 10 局，且同小时不重复触发"""
         import datetime as _dt
         import knight_gui
 
         orig_get_sched = botmod.get_saved_auto_schedule_enabled
         orig_has_login = botmod.has_login
         orig_stats = botmod.get_current_account_stats
+        orig_free = botmod.query_free_left_http
         orig_chrome = botmod.CHROME
         ctrl = knight_gui.AppController()
         started = []
@@ -717,29 +718,39 @@ class TestPropertiesAndInvariants(unittest.TestCase):
 
             # 1) 未启用时在 01:05 不触发
             botmod.get_saved_auto_schedule_enabled = lambda: False
+            botmod.query_free_left_http = lambda rid=None: 10
             botmod.get_current_account_stats = lambda: {"battle_count": 0}
-            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 18, 1, 5, 10))
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 21, 1, 5, 10))
             self.assertEqual(started, [])
 
             # 2) 已启用但非 05 分（01:04）不触发
             botmod.get_saved_auto_schedule_enabled = lambda: True
-            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 18, 1, 4, 59))
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 21, 1, 4, 59))
             self.assertEqual(started, [])
 
-            # 3) 今日已满 30 局，01:05 跳过
-            botmod.get_current_account_stats = lambda: {"battle_count": 30}
-            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 18, 1, 5, 0))
+            # 3) 服务端剩余体力为 0，即使本地场次很少也跳过
+            botmod.query_free_left_http = lambda rid=None: 0
+            botmod.get_current_account_stats = lambda: {"battle_count": 2}
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 21, 1, 5, 0))
             self.assertEqual(started, [])
 
-            # 4) 02:05 未满 30 局，触发一次且同小时内不再重复触发
-            botmod.get_current_account_stats = lambda: {"battle_count": 12}
-            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 18, 2, 5, 0))
-            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 18, 2, 5, 30))
+            # 4) 服务端剩余体力 > 0，即使本地已打 10 局也自动触发且同小时不重复
+            botmod.query_free_left_http = lambda rid=None: 5
+            botmod.get_current_account_stats = lambda: {"battle_count": 10}
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 21, 2, 5, 0))
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 21, 2, 5, 30))
+            self.assertEqual(len(started), 1)
+
+            # 5) 服务端查询失败（None）时回退本地兜底上限（10 局跳过）
+            botmod.query_free_left_http = lambda rid=None: None
+            botmod.get_current_account_stats = lambda: {"battle_count": 10}
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 21, 3, 5, 0))
             self.assertEqual(len(started), 1)
         finally:
             botmod.get_saved_auto_schedule_enabled = orig_get_sched
             botmod.has_login = orig_has_login
             botmod.get_current_account_stats = orig_stats
+            botmod.query_free_left_http = orig_free
             botmod.CHROME = orig_chrome
             ctrl.shutdown()
 
@@ -948,6 +959,169 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         finally:
             cdp_browser.sys.platform = orig_plat
             cdp_browser.subprocess.Popen = orig_popen
+
+    def test_prop_serverchan_notifier_routing_and_noop(self):
+        """Server酱通知测试：未配置密钥静默跳过、网关前缀路由正确、标题去换行、SDK 调用正常"""
+        import os
+        import notifier
+
+        # 1) 未配置 / 占位密钥静默跳过
+        r_skip = notifier.send_wechat("测试", "正文", sendkey="")
+        self.assertFalse(r_skip["ok"])
+        self.assertTrue(r_skip["skipped"])
+        r_placeholder = notifier.send_wechat("测试", "正文", sendkey="SCTxxxxxxxxxxxxxxxxxxxxxxxx")
+        self.assertTrue(r_placeholder["skipped"])
+
+        # 2) Turbo / SC3 / Max 网关路由规则
+        self.assertEqual(notifier.resolve_endpoint("SCT123abc"), "https://sctapi.ftqq.com/SCT123abc.send")
+        self.assertEqual(notifier.resolve_endpoint("sctp42tabc"), "https://42.push.ft07.com/sctp42tabc.send")
+        self.assertEqual(notifier.resolve_endpoint("scx-99-xyz"), "https://99.max.ft07.com/scx-99-xyz.send")
+        with self.assertRaises(ValueError):
+            notifier.resolve_endpoint("scx-invalid")
+
+        # 3) 通过官方 serverchan_sdk.sc_send 发送时自动清理标题换行
+        import serverchan_sdk
+        orig_send = serverchan_sdk.sc_send
+        captured = {}
+        def _fake_send(sendkey, title, desp="", options=None):
+            captured.update(sendkey=sendkey, title=title, desp=desp, options=options)
+            return {"code": 0, "message": "success"}
+        try:
+            serverchan_sdk.sc_send = _fake_send
+            res = notifier.send_wechat("标题\n换行\r\n测试", "**Markdown** 正文", {"short": "摘要"}, sendkey="SCT999real")
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["skipped"])
+            self.assertNotIn("\n", captured["title"])
+            self.assertNotIn("\r", captured["title"])
+            self.assertEqual(captured["sendkey"], "SCT999real")
+
+            # 4) 验证 event 开关过滤（不发真实网络请求）
+            import storage
+            with tempfile.TemporaryDirectory() as td:
+                orig_cfg = (botmod.DATA_DIR, botmod.CONFIG_FILE, storage.DATA_DIR, storage.CONFIG_FILE)
+                botmod.DATA_DIR = storage.DATA_DIR = td
+                botmod.CONFIG_FILE = storage.CONFIG_FILE = os.path.join(td, "config.json")
+                try:
+                    storage.update_config({"notify_enabled": True, "notify_on_complete": False, "notify_on_error": True})
+                    self.assertTrue(notifier.send_wechat("完成", "done", sendkey="SCT999real", event="complete")["skipped"])
+                    self.assertTrue(notifier.send_wechat("报错", "err", sendkey="SCT999real", event="error")["ok"])
+                    storage.update_config({"notify_enabled": False})
+                    self.assertTrue(notifier.send_wechat("报错", "err", sendkey="SCT999real", event="error")["skipped"])
+                finally:
+                    botmod.DATA_DIR, botmod.CONFIG_FILE, storage.DATA_DIR, storage.CONFIG_FILE = orig_cfg
+        finally:
+            serverchan_sdk.sc_send = orig_send
+
+    def test_prop_web_server_basic_auth_and_api(self):
+        """Web 控制台安全测试：公网无密码拒绝启动、未认证/错密码 401、正确账号密码 200 且 API/events 正常"""
+        import base64, json, threading, urllib.error, urllib.request
+        import web_server
+
+        with self.assertRaises(ValueError):
+            web_server.create_server(host="0.0.0.0", port=0, user="", password="", allow_no_auth=False)
+
+        httpd = web_server.create_server(host="127.0.0.1", port=0, user="alice", password="secret!")
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{port}/"
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(url, timeout=5)
+            self.assertEqual(cm.exception.code, 401)
+
+            bad = base64.b64encode(b"alice:wrong").decode("ascii")
+            with self.assertRaises(urllib.error.HTTPError) as cm2:
+                urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": f"Basic {bad}"}), timeout=5)
+            self.assertEqual(cm2.exception.code, 401)
+
+            good = base64.b64encode(b"alice:secret!").decode("ascii")
+            hdr = {"Authorization": f"Basic {good}"}
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=5) as r:
+                self.assertEqual(r.status, 200)
+                self.assertIn("魔法骑士", r.read().decode("utf-8"))
+
+            req_api = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/get_init_state",
+                data=b'{"args":[]}',
+                method="POST",
+                headers={**hdr, "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req_api, timeout=5) as r2:
+                j = json.loads(r2.read().decode("utf-8"))
+                self.assertTrue(j["ok"])
+                self.assertIn("config", j["result"])
+
+            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/api/events?since=0", headers=hdr), timeout=5) as r3:
+                ev = json.loads(r3.read().decode("utf-8"))
+                self.assertIn("batches", ev)
+
+            for m in ("get_qr_login_state", "cancel_qr_login"):
+                req_qr = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/{m}",
+                    data=b'{"args":[]}',
+                    method="POST",
+                    headers={**hdr, "Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req_qr, timeout=5) as rq:
+                    jq = json.loads(rq.read().decode("utf-8"))
+                    self.assertTrue(jq["ok"])
+            self.assertTrue(httpd._mk_ctrl.web_mode)
+        finally:
+            httpd._mk_ctrl.shutdown()
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_prop_web_qr_login_session_lifecycle(self):
+        """WebQRLoginSession 状态机与网页模式分流（mock 不启动真实浏览器）"""
+        updates = []
+        sess = botmod.WebQRLoginSession(on_update=updates.append)
+        self.assertEqual(sess.get_state()["status"], "idle")
+        self.assertFalse(sess.is_active())
+
+        # 无浏览器时返回明确错误而非崩溃
+        orig_chrome = botmod.CHROME
+        botmod.CHROME = None
+        try:
+            self.assertFalse(sess.start(timeout=5))
+            self.assertEqual(sess.get_state()["status"], "error")
+        finally:
+            botmod.CHROME = orig_chrome
+
+        # AppController 在 web_mode=True 时走 QR 模式，且支持查询与取消
+        import knight_gui
+        ctrl = knight_gui.AppController()
+        ctrl.web_mode = True
+        try:
+            fake_sess = botmod.WebQRLoginSession()
+            fake_sess.start = lambda timeout=180: (setattr(fake_sess, "_fake_on", True) or True)
+            fake_sess.is_active = lambda: False
+            ctrl._qr_session = fake_sess
+            res = ctrl.trigger_login()
+            self.assertTrue(res["ok"])
+            self.assertEqual(res.get("mode"), "qr")
+            self.assertEqual(ctrl.get_qr_login_state()["status"], "idle")
+            self.assertTrue(ctrl.cancel_qr_login()["ok"])
+        finally:
+            ctrl.shutdown()
+
+        # 回归：Linux Chromium 未即时刷盘 Cookies SQLite 时，has_login() 能通过已保存的 acf_uid/acf_auth 识别登录态
+        import tempfile
+        orig_prof = botmod.PROFILE
+        orig_get_stats = botmod.get_current_account_stats
+        orig_get_ck = botmod.get_saved_douyu_cookie
+        with tempfile.TemporaryDirectory() as td:
+            botmod.PROFILE = td
+            botmod.get_current_account_stats = lambda: {"uid": "999888"}
+            botmod.get_saved_douyu_cookie = lambda uid=None: "acf_uid=999888; acf_auth=abc123"
+            try:
+                self.assertTrue(botmod.has_login())
+                botmod.get_saved_douyu_cookie = lambda uid=None: ""
+                self.assertFalse(botmod.has_login())
+            finally:
+                botmod.PROFILE = orig_prof
+                botmod.get_current_account_stats = orig_get_stats
+                botmod.get_saved_douyu_cookie = orig_get_ck
 
 
 if __name__ == "__main__":

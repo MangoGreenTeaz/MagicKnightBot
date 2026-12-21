@@ -1,0 +1,182 @@
+# -*- coding: utf-8 -*-
+"""魔法骑士 · 内置 HTTP Web 控制台（零第三方依赖，支持公网 HTTP Basic Auth）"""
+import base64
+import collections
+import hmac
+import http.server
+import json
+import mimetypes
+import os
+import sys
+import threading
+import urllib.parse
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import notifier
+
+_STATIC_DIR = os.path.join(ROOT, "web")
+_ALLOWED_API = frozenset({
+    "get_init_state", "start_bot", "stop_after_match", "force_stop", "skip_rest",
+    "refresh_stamp_balance", "save_round_config", "save_config", "reset_default_config",
+    "test_push_notification", "preview_claimable_rewards", "claim_daily_tasks",
+    "claim_achievements", "get_battle_history", "trigger_douyu_login", "get_qr_login_state",
+    "refresh_qr_login", "cancel_qr_login", "logout_account",
+    "open_data_dir", "export_debug_logs", "clear_summary_logs", "clear_debug_logs",
+    "copy_to_clipboard",
+})
+
+
+def load_web_auth(user=None, password=None):
+    notifier._load_dotenv_once()
+    u = str(user if user is not None else os.environ.get("MK_WEB_USER") or "").strip()
+    p = str(password if password is not None else os.environ.get("MK_WEB_PASS") or "")
+    return u, p
+
+
+def _check_basic_auth(header_val, expected_user, expected_pass):
+    if not expected_user and not expected_pass:
+        return True
+    if not header_val or not header_val.startswith("Basic "):
+        return False
+    try:
+        raw = base64.b64decode(header_val[6:].strip()).decode("utf-8")
+        if ":" not in raw:
+            return False
+        u, p = raw.split(":", 1)
+        return hmac.compare_digest(u, expected_user) and hmac.compare_digest(p, expected_pass)
+    except Exception:
+        return False
+
+
+def create_server(host="0.0.0.0", port=8765, user=None, password=None, allow_no_auth=False):
+    import knight_gui
+
+    auth_user, auth_pass = load_web_auth(user, password)
+    is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    if (not auth_user or not auth_pass) and not is_loopback and not allow_no_auth:
+        raise ValueError(
+            "公网/非本机绑定 (%s) 必须配置账号密码（MK_WEB_USER / MK_WEB_PASS 或 --web-user / --web-pass）" % host
+        )
+
+    ctrl = knight_gui.AppController()
+    ctrl.web_mode = True
+    api = knight_gui.BridgeAPI(ctrl)
+
+    ev_lock = threading.Lock()
+    ev_seq = [0]
+    ev_buf = collections.deque(maxlen=400)
+
+    def _on_batch(batch):
+        with ev_lock:
+            ev_seq[0] += 1
+            ev_buf.append((ev_seq[0], batch))
+
+    ctrl.batch_sink = _on_batch
+    ctrl.start_background_tasks()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def _require_auth(self):
+            if _check_basic_auth(self.headers.get("Authorization", ""), auth_user, auth_pass):
+                return True
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="MagicKnight Web UI"')
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            body = b"401 Unauthorized"
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return False
+
+        def _send_json(self, obj, status=200):
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if not self._require_auth():
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+
+            if path == "/api/events":
+                qs = urllib.parse.parse_qs(parsed.query)
+                try:
+                    since = int((qs.get("since") or ["0"])[0])
+                except Exception:
+                    since = 0
+                with ev_lock:
+                    items = [b for seq, b in ev_buf if seq > since]
+                    cur_seq = ev_seq[0]
+                return self._send_json({"seq": cur_seq, "batches": items})
+
+            rel = "index.html" if path in ("/", "") else path.lstrip("/")
+            full = os.path.normpath(os.path.join(_STATIC_DIR, rel))
+            if not full.startswith(os.path.normpath(_STATIC_DIR)) or not os.path.isfile(full):
+                self.send_error(404)
+                return
+            mime = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            if mime.startswith("text/") or mime in ("application/javascript", "application/json"):
+                mime += "; charset=utf-8"
+            with open(full, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            if not self._require_auth():
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            if not parsed.path.startswith("/api/"):
+                self.send_error(404)
+                return
+            method = parsed.path[5:].strip("/")
+            if method not in _ALLOWED_API:
+                return self._send_json({"ok": False, "message": f"未知接口: {method}"}, status=404)
+            try:
+                ln = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(ln) if ln > 0 else b"{}"
+                payload = json.loads(raw.decode("utf-8")) if raw else {}
+                args = payload.get("args", []) if isinstance(payload, dict) else []
+                if not isinstance(args, list):
+                    args = [args]
+                fn = getattr(api, method)
+                res = fn(*args)
+                return self._send_json({"ok": True, "result": res})
+            except Exception as e:
+                return self._send_json({"ok": False, "message": str(e)}, status=500)
+
+    httpd = http.server.ThreadingHTTPServer((host, int(port)), Handler)
+    httpd._mk_ctrl = ctrl
+    return httpd
+
+
+def serve_forever(host="0.0.0.0", port=8765, user=None, password=None, allow_no_auth=False):
+    httpd = create_server(host=host, port=port, user=user, password=password, allow_no_auth=allow_no_auth)
+    auth_u, auth_p = load_web_auth(user, password)
+    auth_desc = f"Basic Auth 已启用（账号: {auth_u}）" if (auth_u and auth_p) else "无认证（仅本机）"
+    print(f"[WebUI] 已启动: http://{host}:{port}  |  {auth_desc}", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            httpd._mk_ctrl.shutdown()
+        except Exception:
+            pass
+        httpd.server_close()
+    return 0

@@ -19,7 +19,10 @@ import threading
 import time
 import traceback
 
-import webview
+try:
+    import webview
+except ImportError:
+    webview = None
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 if ROOT not in sys.path:
@@ -92,6 +95,7 @@ def _format_summary_line(msg):
 class AppController:
     def __init__(self):
         self.window = None
+        self.batch_sink = None
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._ui_event_q = queue.Queue()
@@ -124,6 +128,8 @@ class AppController:
             "hud": {"active": False, "remaining": "--:--", "kills": "0", "coins": "0", "hp": "0", "maxHp": 0},
         }
 
+        self.web_mode = False
+        self._qr_session = None
         self.summary_logs = collections.deque(maxlen=300)
         self.debug_logs = collections.deque(maxlen=1000)
 
@@ -218,6 +224,10 @@ class AppController:
             "show_header_stamp": botmod.get_saved_show_header_stamp(),
             "minimize_to_tray": botmod.get_saved_minimize_to_tray(),
             "notify_on_stop": botmod.get_saved_notify_on_stop(),
+            "notify_enabled": botmod.get_saved_notify_enabled(),
+            "notify_sendkey": botmod.get_saved_notify_sendkey(),
+            "notify_on_complete": botmod.get_saved_notify_on_complete(),
+            "notify_on_error": botmod.get_saved_notify_on_error(),
             "auto_schedule_enabled": botmod.get_saved_auto_schedule_enabled(),
         }
 
@@ -411,7 +421,7 @@ class AppController:
                     new_summary.extend(ev["summary_logs"])
                 if ev.get("debug_logs"):
                     new_debug.extend(ev["debug_logs"])
-                for k in ("toast", "dialog", "claim_done", "account", "stats", "status"):
+                for k in ("toast", "dialog", "claim_done", "account", "stats", "status", "qr_login"):
                     if k in ev:
                         batch[k] = ev[k]
 
@@ -433,17 +443,23 @@ class AppController:
                 cnt, warn = self.get_stamp_info()
                 batch["stats"] = {"stats": botmod.get_current_account_stats(), "stamp_count": cnt, "stamp_warn": warn}
 
-            if batch and self.window is not None:
-                try:
-                    self.window.evaluate_js(f"window.__onBackendBatch({json.dumps(batch, ensure_ascii=False)})")
-                except Exception:
-                    pass
+            if batch:
+                if self.batch_sink is not None:
+                    try:
+                        self.batch_sink(batch)
+                    except Exception:
+                        pass
+                if self.window is not None:
+                    try:
+                        self.window.evaluate_js(f"window.__onBackendBatch({json.dumps(batch, ensure_ascii=False)})")
+                    except Exception:
+                        pass
 
             self._check_hourly_auto_schedule()
             self._stop_event.wait(0.2)
 
     def _check_hourly_auto_schedule(self, now=None):
-        """每小时第 05 分（00:05~23:05）检查：启用定时自动挂机且今日未满 30 局时自动开局"""
+        """每小时第 05 分（00:05~23:05）检查：优先查询服务端剩余免费体力，查不到时按本地场次兜底"""
         if not botmod.get_saved_auto_schedule_enabled():
             return
         cur = now or datetime.datetime.now()
@@ -460,13 +476,23 @@ class AppController:
             self._log("[定时挂机] %02d:05 检查：未检测到登录态或浏览器，跳过本次" % cur.hour, "dim")
             return
 
-        st = botmod.get_current_account_stats()
-        battle_cnt = int(st.get("battle_count") or 0)
-        if battle_cnt >= 30:
-            self._log("[定时挂机] %02d:05 检查：今日已完成 %d/30 局，跳过本次自动开局" % (cur.hour, battle_cnt), "dim")
-            return
+        raw_rid = botmod.get_saved_rid()
+        rid = int(raw_rid) if (raw_rid and raw_rid.isdigit() and int(raw_rid) > 0) else botmod.DEFAULT_RID
+        free_left = botmod.query_free_left_http(rid=rid)
+        if free_left is not None:
+            if free_left <= 0:
+                self._log("[定时挂机] %02d:05 检查：服务端剩余免费体力 0，跳过本次自动开局" % cur.hour, "dim")
+                return
+            self._log("[定时挂机] %02d:05 检查：服务端剩余免费体力 %d，自动开启挂机…" % (cur.hour, free_left), "sys")
+        else:
+            st = botmod.get_current_account_stats()
+            battle_cnt = int(st.get("battle_count") or 0)
+            limit = int(getattr(botmod, "DEFAULT_DAILY_FREE_LIMIT", 10))
+            if battle_cnt >= limit:
+                self._log("[定时挂机] %02d:05 检查：今日已完成 %d/%d 局（离线兜底），跳过本次自动开局" % (cur.hour, battle_cnt, limit), "dim")
+                return
+            self._log("[定时挂机] %02d:05 检查：今日已打 %d/%d 局（未查到服务端体力），自动开启挂机…" % (cur.hour, battle_cnt, limit), "sys")
 
-        self._log("[定时挂机] %02d:05 检查：今日已打 %d/30 局，自动开启挂机…" % (cur.hour, battle_cnt), "sys")
         res = self.start_bot(botmod.get_saved_round_mode(), botmod.get_saved_custom_rounds())
         if res and res.get("ok"):
             self._emit_ui({"toast": f"定时自动挂机：{cur.hour:02d}:05 自动开启挂机"})
@@ -657,6 +683,11 @@ class AppController:
             self._emit_ui(ev)
 
     def stop_after_match(self):
+        if self._qr_session is not None:
+            try:
+                self._qr_session.cancel()
+            except Exception:
+                pass
         if self.bot:
             self._stop_after_requested = True
             self._last_hud_state["stopAfterRequested"] = True
@@ -665,6 +696,11 @@ class AppController:
         return {"ok": True}
 
     def force_stop(self):
+        if self._qr_session is not None:
+            try:
+                self._qr_session.cancel()
+            except Exception:
+                pass
         if self.bot:
             self.bot.request_stop()
             self._log("[系统] 正在强制停止挂机…", "warn")
@@ -730,9 +766,68 @@ class AppController:
     def claim_achievements(self):
         return self._claim_async("ach")
 
+    def _ensure_qr_session(self):
+        if self._qr_session is None:
+            def _on_update(st):
+                self._emit_ui({"qr_login": st})
+
+            def _on_done(ok):
+                self.logging_in = False
+                self._log("[系统] 网页扫码登录%s" % ("成功" if ok else "已结束"), "win" if ok else "sys")
+                acc = self.get_account_dict()
+                cnt, warn = self.get_stamp_info()
+                self._emit_ui({
+                    "account": acc,
+                    "stats": {"stats": botmod.get_current_account_stats(), "stamp_count": cnt, "stamp_warn": warn},
+                })
+                if ok:
+                    self.refresh_stamp_balance_async(allow_browser_fallback=False, manual=False, quiet=True)
+                    self._schedule_stamp_poll(reset=True)
+
+            self._qr_session = botmod.WebQRLoginSession(on_update=_on_update, on_complete=_on_done)
+        return self._qr_session
+
+    def get_qr_login_state(self):
+        if self._qr_session is None:
+            return {"status": "idle", "message": "", "image_uri": "", "updated_at": 0, "uid": "", "nickname": ""}
+        return self._qr_session.get_state()
+
+    def refresh_qr_login(self):
+        if self.running:
+            return {"ok": False, "message": "挂机运行中，请先停止再登录"}
+        sess = self._ensure_qr_session()
+        if sess.is_active():
+            sess.refresh()
+            return {"ok": True, "mode": "qr", "message": "正在刷新二维码…"}
+        self.logging_in = True
+        ok = sess.start(timeout=180)
+        if not ok:
+            self.logging_in = False
+            st = sess.get_state()
+            return {"ok": False, "mode": "qr", "message": st.get("message") or "启动扫码登录失败"}
+        return {"ok": True, "mode": "qr", "message": "正在重新生成二维码…"}
+
+    def cancel_qr_login(self):
+        if self._qr_session is not None:
+            self._qr_session.cancel()
+        self.logging_in = False
+        return {"ok": True}
+
     def trigger_login(self):
         if self.running:
             return {"ok": False, "message": "挂机运行中，请先停止再登录"}
+        if self.web_mode:
+            sess = self._ensure_qr_session()
+            if sess.is_active():
+                return {"ok": True, "mode": "qr", "message": "扫码登录会话进行中", "state": sess.get_state()}
+            self.logging_in = True
+            self._log("[系统] 正在启动网页扫码登录…", "sys")
+            ok = sess.start(timeout=180)
+            if not ok:
+                self.logging_in = False
+                st = sess.get_state()
+                return {"ok": False, "mode": "qr", "message": st.get("message") or "启动扫码登录失败"}
+            return {"ok": True, "mode": "qr", "message": "正在生成登录二维码…"}
         if self.logging_in:
             return {"ok": False, "message": "登录窗口已打开，请在浏览器中完成登录后关闭窗口"}
         self.logging_in = True
@@ -763,13 +858,23 @@ class AppController:
     def logout(self):
         if self.running:
             return {"ok": False, "message": "请先停止当前挂机后再退出登录。"}
+        try:
+            st = botmod.get_current_account_stats()
+            uid = str(st.get("uid") or "").strip()
+            if uid and uid != "default":
+                botmod.save_douyu_cookie(uid, "")
+            botmod.set_current_account("default", "")
+        except Exception:
+            pass
         for rel in (
-            "Default\\Cookies",
-            "Default\\Cookies-wal",
-            "Default\\Cookies-shm",
-            "Default\\Network\\Cookies",
-            "Default\\Network\\Cookies-wal",
-            "Default\\Network\\Cookies-shm",
+            os.path.join("Default", "Cookies"),
+            os.path.join("Default", "Cookies-wal"),
+            os.path.join("Default", "Cookies-shm"),
+            os.path.join("Default", "Cookies-journal"),
+            os.path.join("Default", "Network", "Cookies"),
+            os.path.join("Default", "Network", "Cookies-wal"),
+            os.path.join("Default", "Network", "Cookies-shm"),
+            os.path.join("Default", "Network", "Cookies-journal"),
         ):
             fp = os.path.join(botmod.PROFILE, rel)
             if os.path.isfile(fp):
@@ -789,6 +894,11 @@ class AppController:
         if self._stamp_timer is not None:
             try:
                 self._stamp_timer.cancel()
+            except Exception:
+                pass
+        if self._qr_session is not None:
+            try:
+                self._qr_session.cancel()
             except Exception:
                 pass
         if self.bot:
@@ -824,6 +934,9 @@ class BridgeAPI:
     def claim_daily_tasks(self): return self._ctrl.claim_daily_tasks()
     def claim_achievements(self): return self._ctrl.claim_achievements()
     def trigger_douyu_login(self): return self._ctrl.trigger_login()
+    def get_qr_login_state(self): return self._ctrl.get_qr_login_state()
+    def refresh_qr_login(self): return self._ctrl.refresh_qr_login()
+    def cancel_qr_login(self): return self._ctrl.cancel_qr_login()
     def logout_account(self): return self._ctrl.logout()
     def clear_summary_logs(self): self._ctrl.summary_logs.clear(); return {"ok": True}
     def clear_debug_logs(self): self._ctrl.debug_logs.clear(); return {"ok": True}
@@ -893,6 +1006,10 @@ class BridgeAPI:
             "show_header_stamp": bool(cfg.get("show_header_stamp", True)),
             "minimize_to_tray": bool(cfg.get("minimize_to_tray", False)),
             "notify_on_stop": bool(cfg.get("notify_on_stop", False)),
+            "notify_enabled": bool(cfg.get("notify_enabled", botmod.DEFAULT_NOTIFY_ENABLED)),
+            "notify_sendkey": str(cfg.get("notify_sendkey") or "").strip() or None,
+            "notify_on_complete": bool(cfg.get("notify_on_complete", botmod.DEFAULT_NOTIFY_ON_COMPLETE)),
+            "notify_on_error": bool(cfg.get("notify_on_error", botmod.DEFAULT_NOTIFY_ON_ERROR)),
             "auto_schedule_enabled": bool(cfg.get("auto_schedule_enabled", False)),
         })
 
@@ -911,8 +1028,34 @@ class BridgeAPI:
             "auto_claim_perm_ach": botmod.DEFAULT_AUTO_CLAIM_PERM_ACH, "stamp_limit_enabled": botmod.DEFAULT_STAMP_LIMIT_ENABLED,
             "stamp_limit_threshold": botmod.DEFAULT_STAMP_LIMIT_THRESHOLD, "headless_mode": botmod.DEFAULT_HEADLESS_MODE,
             "show_header_stamp": botmod.DEFAULT_SHOW_HEADER_STAMP, "minimize_to_tray": botmod.DEFAULT_MINIMIZE_TO_TRAY,
-            "notify_on_stop": botmod.DEFAULT_NOTIFY_ON_STOP, "auto_schedule_enabled": botmod.DEFAULT_AUTO_SCHEDULE_ENABLED,
+            "notify_on_stop": botmod.DEFAULT_NOTIFY_ON_STOP, "notify_enabled": botmod.DEFAULT_NOTIFY_ENABLED,
+            "notify_sendkey": "", "notify_on_complete": botmod.DEFAULT_NOTIFY_ON_COMPLETE,
+            "notify_on_error": botmod.DEFAULT_NOTIFY_ON_ERROR, "auto_schedule_enabled": botmod.DEFAULT_AUTO_SCHEDULE_ENABLED,
         })
+
+    def test_push_notification(self, sendkey=""):
+        import notifier
+        sk = str(sendkey or "").strip() or None
+        desp = notifier.format_markdown_report(
+            heading="✅ 魔法骑士 · 推送测试",
+            summary="如果你在微信收到这条消息，说明 **Server酱 Markdown 推送** 配置正确！",
+            fields=[
+                ("状态", "正常连接"),
+                ("时间", f"`{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`"),
+            ],
+        )
+        res = notifier.send_wechat(
+            "魔法骑士 · 推送测试",
+            desp,
+            options={"short": "推送配置测试成功"},
+            sendkey=sk,
+            force=True,
+        )
+        if res.get("ok"):
+            self._ctrl._log("[系统] Server酱测试推送已发送", "win")
+        else:
+            self._ctrl._log(f"[系统] Server酱测试推送未发送：{res.get('message') or res.get('response')}", "warn")
+        return res
 
     def get_battle_history(self, date_str=""):
         dates = botmod.get_available_stats_dates() or [botmod._today_str()]
@@ -981,6 +1124,9 @@ def _get_saved_valid_window_pos(win_w=960, win_h=690):
 
 
 def main():
+    global webview
+    if webview is None:
+        raise RuntimeError("桌面 GUI 需要安装 pywebview（无头/端口访问请使用 python3 server_cli.py --web）")
     _enable_dpi_awareness()
     ctrl = AppController()
     api = BridgeAPI(ctrl)

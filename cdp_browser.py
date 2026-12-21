@@ -438,8 +438,11 @@ class CDPPage:
     def locator(self, selector):
         return CDPLocator(self, selector)
 
-    def screenshot(self, path=None):
-        res = self._send("Page.captureScreenshot", {"format": "png"}, timeout=15.0)
+    def screenshot(self, path=None, clip=None):
+        params = {"format": "png"}
+        if clip:
+            params["clip"] = clip
+        res = self._send("Page.captureScreenshot", params, timeout=15.0)
         data = base64.b64decode(res.get("data") or "")
         if path:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -511,6 +514,26 @@ class CDPContext:
         if event == "response" and callback in self._response_listeners:
             self._response_listeners.remove(callback)
 
+    def clear_cookies(self):
+        pg = self.pages[0] if self.pages else None
+        if pg is None or pg.is_closed():
+            return False
+        try:
+            pg._send("Network.clearBrowserCookies", {}, timeout=8.0)
+            return True
+        except Exception:
+            return False
+
+    def add_cookies(self, cookie_list):
+        pg = self.pages[0] if self.pages else None
+        if pg is None or pg.is_closed() or not cookie_list:
+            return False
+        try:
+            pg._send("Network.setCookies", {"cookies": list(cookie_list)}, timeout=8.0)
+            return True
+        except Exception:
+            return False
+
     def cookies(self, urls=None):
         pg = self.pages[0] if self.pages else None
         if pg is None or pg.is_closed():
@@ -526,6 +549,17 @@ class CDPContext:
             return []
 
     def close(self):
+        pg0 = self.pages[0] if self.pages else None
+        if pg0 is not None and not pg0.is_closed():
+            try:
+                pg0._send("Browser.close", timeout=2.0)
+            except Exception:
+                pass
+        if self._proc is not None:
+            try:
+                self._proc.wait(timeout=2.5)
+            except Exception:
+                pass
         for pg in list(self.pages):
             try:
                 pg.close()
@@ -533,14 +567,15 @@ class CDPContext:
                 pass
         self.pages.clear()
         if self._proc is not None:
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=3.0)
-            except Exception:
+            if self._proc.poll() is None:
                 try:
-                    self._proc.kill()
+                    self._proc.terminate()
+                    self._proc.wait(timeout=3.0)
                 except Exception:
-                    pass
+                    try:
+                        self._proc.kill()
+                    except Exception:
+                        pass
             self._proc = None
 
 
@@ -583,7 +618,15 @@ class CDPManager:
         if headless:
             cmd.append("--headless=new")
         if sys.platform != "win32":
-            for extra in ("--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"):
+            for extra in (
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--use-gl=angle",
+                "--use-angle=swiftshader-webgl",
+                "--enable-webgl",
+                "--enable-unsafe-swiftshader",
+                "--ignore-gpu-blocklist",
+            ):
                 if extra not in cmd:
                     cmd.append(extra)
         for a in (args or []):

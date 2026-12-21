@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="zh-CN"> <head> <meta charset="UTF-8" /> <meta name="viewport" content="width=device-width, initial-scale=1.0" /> <title>魔法骑士 · 自动挂机助手</title> <link rel="stylesheet" href="styles.css" />
-</head> <body> <div class="app-shell"> <header class="app-header"> <div class="header-left"> <img id="app-logo" class="app-logo" alt="Logo" /> <span class="app-title">魔法骑士</span> </div>
+</head> <body> <div class="app-shell"> <header class="app-header"> <div class="header-left"> <img id="app-logo" class="app-logo" alt="Logo" /> <span class="app-title">魔法骑士</span> <span class="app-version mono">v0.0.1</span> </div>
 <div class="header-right"> <div id="stamp-pill" class="stamp-pill hidden" title="点击调整印章控领阈值"> <div id="stamp-pill-main" class="stamp-pill-main">
 <img id="header-stamp-icon" class="stamp-ico-sm" alt="" /> <span class="stamp-label">印章</span> <span id="stamp-count" class="stamp-count mono">--</span>
 <span id="stamp-warn-badge" class="stamp-warn-badge hidden">已控领</span> </div> <span class="stamp-divider"></span> <button id="btn-refresh-stamp" class="stamp-refresh-btn" title="刷新印章余额">
@@ -31,7 +31,7 @@
 <div class="modal modal-settings" role="dialog" aria-modal="true"> <div class="modal-header"> <span class="modal-title">设置</span> <button id="btn-close-settings" class="modal-close-btn" title="关闭">
 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"> <line x1="18" y1="6" x2="6" y2="18" /> <line x1="6" y1="6" x2="18" y2="18" />
 </svg> </button> </div> <div class="settings-tab-wrap"> <div class="segmented-tabs" id="settings-tabs"> <button class="seg-tab active" data-tab="strategy">战斗与策略</button>
-<button class="seg-tab" data-tab="rhythm">节奏与领奖</button> <button class="seg-tab" data-tab="system">运行与系统</button> <button class="seg-tab" data-tab="logs">详细日志</button> </div> </div>
+<button class="seg-tab" data-tab="rhythm">节奏与领奖</button> <button class="seg-tab" data-tab="notify">推送通知</button> <button class="seg-tab" data-tab="system">运行与系统</button> <button class="seg-tab" data-tab="logs">详细日志</button> </div> </div>
 <div class="settings-body-card"> <div id="tab-pane-strategy" class="tab-pane active"> <div class="form-grid-2"> <div class="form-field"> <div class="form-label-row">
 <label class="form-label" for="set-rid">直播间号</label> <span class="help-tip" data-tip="留空默认 84452；填入纯数字房间号保存后记住，开局前自动核验。">?</span> </div>
 <input id="set-rid" class="input-ctrl mono" type="text" placeholder="默认 84452" /> </div> <div class="form-field"> <div class="form-label-row"> <label class="form-label">战斗模式</label>
@@ -69,13 +69,24 @@
 <span class="help-tip" data-tip="无头模式运行，桌面与任务栏不显示浏览器窗口；扫码登录仍弹可见窗口，下次开局生效。">?</span> </label> <span class="pref-hint">不弹出浏览器窗口</span> </div>
 <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-show-stamp" /> <span>顶栏显示印章余额</span> </label> <span class="pref-hint">登录后每 10 分钟静默刷新</span> </div>
 <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-auto-schedule" /> <span>定时自动挂机</span>
-<span class="help-tip" data-tip="后台待机时每小时第 05 分（00:05~23:05）检查：已登录且当日未满 30 场则自动开局，已满 30 场自动跳过。">?</span> </label> <span class="pref-hint">每小时 05 分检查，满 30 场跳过</span> </div>
+<span class="help-tip" data-tip="后台待机时每小时第 05 分（00:05~23:05）检查：优先查询服务端剩余免费体力，有体力则自动开局，无体力自动跳过（查不到时按本地场次兜底）。">?</span> </label> <span class="pref-hint">每小时 05 分检查，无体力跳过</span> </div>
 </div> <div class="section-heading section-heading-mt"> <span>账号与数据</span> </div> <div class="sys-info-list"> <div class="sys-info-row"> <span class="sys-info-key">当前账号</span>
 <span id="sys-account-val" class="sys-info-val">未登录</span> </div> <div class="sys-info-row"> <span class="sys-info-key">陪伴印章</span> <span id="sys-stamp-val" class="sys-info-val mono">--</span>
 </div> <div class="sys-info-row"> <span class="sys-info-key">数据目录</span> <div class="sys-dir-right"> <span id="sys-data-dir" class="sys-info-val mono"></span>
 <button id="btn-open-dir" class="btn-inline-link"> <span>打开目录</span>
 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /> <polyline points="15 3 21 3 21 9" /> <line x1="10" y1="14" x2="21" y2="3" /> </svg> </button> </div> </div> </div> </div>
+<div id="tab-pane-notify" class="tab-pane"> <div class="section-heading"> <span>Server酱微信推送</span>
+<span class="help-tip" data-tip="自动兼容 Server酱 Turbo / SC3 / Max；免费版每日 5 条额度。SendKey 留空时自动读取环境变量或 .env 中的 SERVERCHAN_SENDKEY。">?</span> </div>
+<div class="pref-list"> <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-enabled" /> <span>启用微信推送通知</span> </label> <span class="pref-hint">关闭后不再发送任何微信消息</span> </div> </div>
+<div class="form-field notify-key-field"> <div class="form-label-row"> <label class="form-label" for="set-notify-sendkey">SendKey</label>
+<span class="help-tip" data-tip="留空则回退读取环境变量或本地 .env 中的 SERVERCHAN_SENDKEY；填写后优先使用此处配置的密钥。">?</span> </div>
+<div class="notify-key-row"> <input id="set-notify-sendkey" class="input-ctrl mono" type="password" placeholder="留空则读取环境变量 / .env 中的 SERVERCHAN_SENDKEY" />
+<button type="button" id="btn-toggle-sendkey" class="btn btn-secondary btn-key-toggle">显示</button> </div> </div>
+<div class="full-divider"></div> <div class="section-heading"> <span>触发场景</span> </div>
+<div class="pref-list"> <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-complete" /> <span>正常完成 / 体力耗尽</span> </label> <span class="pref-hint">一次挂机结束仅发 1 条</span> </div>
+<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-error" /> <span>异常报错 / 连续失败退出</span> </label> <span class="pref-hint">付费拦截有自动兜底，不发送推送</span> </div> </div>
+<div class="notify-action-row"> <button type="button" id="btn-test-notify" class="btn btn-secondary">发送测试通知</button> <span class="pref-hint">测试将消耗 1 条当日推送额度</span> </div> </div>
 <div id="tab-pane-logs" class="tab-pane tab-pane-logs"> <div class="detail-log-toolbar"> <span id="detail-log-count" class="detail-log-count mono">共 0 / 1000 条</span>
 <div class="detail-log-filters"> <select id="detail-level-filter" class="select-ctrl select-sm"> <option value="all">全部级别</option> <option value="pick">选卡决策</option> <option value="dim">局内采样</option>
 <option value="err">警告与异常</option> </select> <div class="search-box-wrap"> <input id="detail-search-input" class="input-ctrl input-search" type="text" placeholder="搜索日志..." />
@@ -101,5 +112,34 @@
 <div class="modal modal-dialog" role="dialog" aria-modal="true"> <div class="modal-header"> <span id="dialog-title" class="modal-title">提示</span> <button id="btn-dialog-x" class="modal-close-btn">
 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"> <line x1="18" y1="6" x2="6" y2="18" /> <line x1="6" y1="6" x2="18" y2="18" />
 </svg> </button> </div> <div id="dialog-message" class="dialog-body"></div> <div class="modal-footer dialog-footer"> <button id="btn-dialog-cancel" class="btn btn-secondary">取消</button>
-<button id="btn-dialog-ok" class="btn btn-primary">确定</button> </div> </div> </div> <div id="floating-tooltip" class="floating-tooltip hidden"></div> <div id="toast" class="toast hidden"></div>
+<button id="btn-dialog-ok" class="btn btn-primary">确定</button> </div> </div> </div>
+<div id="qr-backdrop" class="modal-backdrop hidden">
+  <div class="modal modal-qr" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <span class="modal-title">扫码登录斗鱼</span>
+      <button id="btn-qr-x" class="modal-close-btn" title="取消登录">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+    <div class="qr-body">
+      <div class="qr-stage">
+        <img id="qr-img" class="qr-img hidden" alt="斗鱼登录二维码" />
+        <div id="qr-placeholder" class="qr-placeholder">
+          <span class="qr-spinner"></span>
+          <span>正在生成二维码…</span>
+        </div>
+      </div>
+      <div id="qr-status-pill" class="qr-status-pill">请稍候，正在启动无头浏览器…</div>
+      <div class="qr-hint">打开手机斗鱼 App「我的 → 扫一扫」完成授权；成功后自动关闭</div>
+    </div>
+    <div class="modal-footer qr-footer">
+      <button id="btn-qr-refresh" class="btn btn-secondary">刷新二维码</button>
+      <button id="btn-qr-cancel" class="btn btn-secondary">取消</button>
+    </div>
+  </div>
+</div>
+<div id="floating-tooltip" class="floating-tooltip hidden"></div> <div id="toast" class="toast hidden"></div>
 <script src="app.js"></script> </body> </html>

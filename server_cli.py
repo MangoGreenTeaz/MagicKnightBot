@@ -116,14 +116,25 @@ def _run_once(args):
         _ACTIVE_BOT = None
 
 
+def _check_can_start(args):
+    rid = args.rid if args.rid else int(botmod.get_saved_rid() or botmod.DEFAULT_RID)
+    free_left = botmod.query_free_left_http(rid=rid)
+    if free_left is not None:
+        return free_left > 0, f"服务端剩余免费体力 {free_left}"
+    st = botmod.get_current_account_stats()
+    cnt = int(st.get("battle_count") or 0)
+    limit = int(getattr(botmod, "DEFAULT_DAILY_FREE_LIMIT", 10))
+    return cnt < limit, f"今日已完成 {cnt}/{limit} 局（离线兜底）"
+
+
 def _cmd_daemon(args):
     sched_min = max(0, min(59, int(args.schedule_minute)))
-    botmod.log(f"[Daemon] 无头守护进程已启动（每小时 :{sched_min:02d} 自动检查，当日满 30 场跳过）")
+    botmod.log(f"[Daemon] 无头守护进程已启动（每小时 :{sched_min:02d} 自动检查，无免费体力自动跳过）")
     last_slot = None
     if args.run_now and not _STOP_EVENT.is_set():
-        st = botmod.get_current_account_stats()
-        if int(st.get("battle_count") or 0) >= 30:
-            botmod.log("[Daemon] 今日已完成 30 场，跳过立即开局")
+        ok, desc = _check_can_start(args)
+        if not ok:
+            botmod.log(f"[Daemon] {desc}，跳过立即开局")
         else:
             _run_once(args)
 
@@ -135,16 +146,29 @@ def _cmd_daemon(args):
             if not botmod.has_login():
                 botmod.log("[Daemon] 未检测到登录态，跳过本次定时检查")
             else:
-                st = botmod.get_current_account_stats()
-                cnt = int(st.get("battle_count") or 0)
-                if cnt >= 30:
-                    botmod.log(f"[Daemon] 定时检查 ({now.strftime('%H:%M')}): 今日已完成 {cnt} 场，跳过")
+                ok, desc = _check_can_start(args)
+                if not ok:
+                    botmod.log(f"[Daemon] 定时检查 ({now.strftime('%H:%M')}): {desc}，跳过")
                 else:
-                    botmod.log(f"[Daemon] 定时检查 ({now.strftime('%H:%M')}): 今日已完成 {cnt}/30 场，自动启动挂机")
+                    botmod.log(f"[Daemon] 定时检查 ({now.strftime('%H:%M')}): {desc}，自动启动挂机")
                     try:
                         _run_once(args)
                     except Exception as e:
+                        import notifier
                         botmod.log(f"[Daemon] 本轮挂机异常（下个检查点重试）: {e}")
+                        desp = notifier.format_markdown_report(
+                            heading="⚠️ 魔法骑士 · 守护进程异常",
+                            summary="本轮挂机异常，将在下一个整点 `:05` 检查点自动重试。",
+                            fields=[("时间", f"`{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`")],
+                            error_text=str(e),
+                        )
+                        botmod._send_wechat(
+                            "魔法骑士 · 守护进程异常",
+                            desp,
+                            options={"short": f"守护异常：{str(e)[:40]}"},
+                            log_fn=botmod.log,
+                            event="error",
+                        )
         _STOP_EVENT.wait(15.0)
     botmod.log("[Daemon] 守护进程已退出")
     return 0
@@ -155,10 +179,12 @@ def _cmd_status(args):
     acc = botmod.get_login_account_info()
     st = botmod.get_current_account_stats()
     stamp = botmod.query_backpack_stamp_silent(rid=rid, allow_browser_fallback=False)
+    free_left = botmod.query_free_left_http(rid=rid)
     print(f"Chrome   : {botmod.CHROME or '(未检测到)'}")
     print(f"DataDir  : {botmod.DATA_DIR}")
     print(f"Login    : {'已登录' if acc else '未登录'}" + (f" ({acc.get('nn') or ''} UID={acc.get('uid')})" if acc else ""))
-    print(f"Battles  : {st.get('battle_count', 0)} / 30 (日期 {st.get('date')})")
+    print(f"Stamina  : {free_left if free_left is not None else '未知（需刷新 Cookie）'}")
+    print(f"Battles  : {st.get('battle_count', 0)} (日期 {st.get('date')})")
     print(f"Rewards  : {botmod.format_rewards(st.get('rewards_total'))}")
     print(f"Stamps   : {stamp if stamp is not None else '未知（需刷新 Cookie）'}")
     return 0
@@ -235,6 +261,13 @@ def build_parser():
     mode.add_argument("--preview-claim", choices=["daily", "ach"], help="只读预览可领取的每日任务或成就奖励")
     mode.add_argument("--claim", choices=["daily", "ach"], help="预览并确认领取每日任务或成就奖励")
     mode.add_argument("--login-qr", action="store_true", help="无头服务器扫码登录（截图保存至 logs/login_qr.png）")
+    mode.add_argument("--web", action="store_true", help="启动 HTTP Web 控制台（复用 web/ 前端，支持公网账号密码认证）")
+
+    ap.add_argument("--host", default="0.0.0.0", help="--web 监听地址（默认 0.0.0.0）")
+    ap.add_argument("--port", type=int, default=8765, help="--web 监听端口（默认 8765）")
+    ap.add_argument("--web-user", default=None, help="--web 登录账号（默认读取 MK_WEB_USER）")
+    ap.add_argument("--web-pass", default=None, help="--web 登录密码（默认读取 MK_WEB_PASS）")
+    ap.add_argument("--no-auth", action="store_true", help="允许无认证绑定（不推荐公网使用）")
 
     ap.add_argument("--rid", type=int, default=0, help="直播间号（默认读取配置或 84452）")
     ap.add_argument("--rounds", type=int, default=0, help="指定局数（0=耗尽免费体力）")
@@ -270,6 +303,11 @@ def main(argv=None):
         return _cmd_claim(args, execute=True)
     if args.login_qr:
         return _cmd_login_qr(args)
+    if args.web:
+        import web_server
+        return web_server.serve_forever(
+            host=args.host, port=args.port, user=args.web_user, password=args.web_pass, allow_no_auth=args.no_auth
+        )
     _setup_logging()
     if args.daemon:
         return _cmd_daemon(args)

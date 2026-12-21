@@ -1,2 +1,3 @@
-# 桌面 GUI 依赖（纯命令行/无头服务器运行零第三方依赖）
+# 桌面 GUI 依赖（纯命令行/无头服务器运行零第三方依赖，Server酱可选安装 SDK）
 pywebview>=5.0
+serverchan-sdk>=1.2.0

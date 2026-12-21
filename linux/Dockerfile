@@ -8,9 +8,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY cdp_browser.py storage.py strategy.py bot.py server_cli.py /app/
+COPY cdp_browser.py notifier.py storage.py strategy.py bot.py knight_gui.py web_server.py server_cli.py /app/
+COPY web /app/web
+COPY game_data /app/game_data
 
 VOLUME ["/app/chrome_profile", "/app/logs"]
+EXPOSE 8765
 
 ENTRYPOINT ["python3", "/app/server_cli.py"]
-CMD ["--daemon", "--limit-dmg", "--run-now"]
+CMD ["--web", "--host", "0.0.0.0", "--port", "8765"]

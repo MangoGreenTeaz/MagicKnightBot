@@ -30,6 +30,7 @@ import shutil
 import argparse
 import datetime
 import tempfile
+from notifier import send_wechat as _send_wechat, format_markdown_report as _format_md_report
 from cdp_browser import sync_playwright, CDPTimeoutError as PWTimeoutError
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -67,7 +68,8 @@ from storage import (  # noqa: F401
     CONFIG_FILE, STATS_FILE, AVATAR_DIR, DEFAULT_RID, DEFAULT_GLOBAL_STRATEGY, DEFAULT_SKILL_STRATEGY,
     DEFAULT_HERO_STRATEGY, DEFAULT_COMBAT_MODE, DEFAULT_AUTO_CLAIM_DAILY, DEFAULT_AUTO_CLAIM_WEEK_ACH,
     DEFAULT_AUTO_CLAIM_PERM_ACH, DEFAULT_AUTO_CLAIM_ACH, DEFAULT_HEADLESS_MODE, DEFAULT_SHOW_HEADER_STAMP,
-    DEFAULT_MINIMIZE_TO_TRAY, DEFAULT_NOTIFY_ON_STOP, DEFAULT_AUTO_SCHEDULE_ENABLED, DEFAULT_ROUND_MODE,
+    DEFAULT_MINIMIZE_TO_TRAY, DEFAULT_NOTIFY_ON_STOP, DEFAULT_NOTIFY_ENABLED, DEFAULT_NOTIFY_SENDKEY,
+    DEFAULT_NOTIFY_ON_COMPLETE, DEFAULT_NOTIFY_ON_ERROR, DEFAULT_AUTO_SCHEDULE_ENABLED, DEFAULT_ROUND_MODE,
     DEFAULT_CUSTOM_ROUNDS, DEFAULT_GAP_MIN, DEFAULT_GAP_MAX, DEFAULT_PLAY_MIN, DEFAULT_PLAY_MAX,
     DEFAULT_REST_MIN, DEFAULT_REST_MAX, DEFAULT_THEME_MODE, DEFAULT_STAMP_LIMIT_ENABLED, DEFAULT_STAMP_LIMIT_THRESHOLD,
     _STATS_LOCK, REWARD_NAME_ALIASES, _norm_reward_num, normalize_reward_name, _today_str, _load_stats_raw,
@@ -78,6 +80,8 @@ from storage import (  # noqa: F401
     get_saved_auto_claim_perm_ach, save_auto_claim_perm_ach, get_saved_auto_claim_ach, save_auto_claim_ach,
     get_saved_headless_mode, save_headless_mode, get_saved_show_header_stamp, save_show_header_stamp,
     get_saved_minimize_to_tray, save_minimize_to_tray, get_saved_notify_on_stop, save_notify_on_stop,
+    get_saved_notify_enabled, save_notify_enabled, get_saved_notify_sendkey, save_notify_sendkey,
+    get_saved_notify_on_complete, save_notify_on_complete, get_saved_notify_on_error, save_notify_on_error,
     get_saved_auto_schedule_enabled, save_auto_schedule_enabled, get_saved_gap, save_gap, _get_saved_range, _save_range,
     get_saved_play_duration, save_play_duration, get_saved_rest_duration, save_rest_duration,
     get_saved_round_mode, save_round_mode, get_saved_custom_rounds, save_custom_rounds, get_saved_theme_mode, save_theme_mode,
@@ -931,8 +935,50 @@ class MagicKnightBot(StrategyMixin):
         except Exception:
             pass
 
+    def _ensure_browser_login_cookies(self):
+        """若浏览器内缺少 acf_uid 或与当前选中账号不一致（切换账号后常见），自动清旧并补注入新账号 Cookie。"""
+        try:
+            st = get_current_account_stats() or {}
+            target_uid = str(st.get("uid") or "").strip()
+            if target_uid == "default":
+                target_uid = ""
+            cur_cks = self.ctx.cookies("https://www.douyu.com") or []
+            cur_uid = ""
+            for c in cur_cks:
+                if c.get("name") == "acf_uid" and c.get("value"):
+                    cur_uid = str(c.get("value")).strip()
+                    break
+            if cur_uid and (not target_uid or cur_uid == target_uid):
+                return
+            saved_ck = get_saved_douyu_cookie(target_uid or None)
+            if not saved_ck or "acf_uid=" not in saved_ck:
+                return
+            if cur_uid and target_uid and cur_uid != target_uid and hasattr(self.ctx, "clear_cookies"):
+                self.ctx.clear_cookies()
+            to_set = []
+            for part in saved_ck.split(";"):
+                k, sep, v = part.strip().partition("=")
+                k = k.strip()
+                if not sep or not k:
+                    continue
+                to_set.append({
+                    "name": k,
+                    "value": v.strip(),
+                    "domain": ".douyu.com",
+                    "path": "/",
+                    "secure": True,
+                })
+            if to_set and hasattr(self.ctx, "add_cookies") and self.ctx.add_cookies(to_set):
+                if cur_uid and target_uid and cur_uid != target_uid:
+                    log("[Cookie同步] 检测到浏览器登录态(%s)与当前账号(%s)不一致，已清理旧 Cookie 并注入新账号 %d 项 Cookie" % (cur_uid, target_uid, len(to_set)))
+                else:
+                    log("[Cookie同步] 检测到浏览器内缺少登录态，已自动从本地缓存补注入 %d 项 Cookie" % len(to_set))
+        except Exception:
+            pass
+
     def open_panel(self):
         pg = self.page
+        self._ensure_browser_login_cookies()
         log("[关键步骤] 打开游戏面板: %s" % self.panel_url)
         pg.goto(self.panel_url, wait_until="domcontentloaded", timeout=60000)
         fit_desktop_viewport(pg)
@@ -944,6 +990,26 @@ class MagicKnightBot(StrategyMixin):
             except Exception:
                 pass
         else:
+            try:
+                diag = pg.evaluate("""() => {
+                  const gl = (() => {
+                    try {
+                      const c = document.createElement('canvas');
+                      return !!(c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl'));
+                    } catch (e) { return 'ERR:' + e.message; }
+                  })();
+                  const txt = ((document.body && document.body.innerText) || '').replace(/\\s+/g, ' ').slice(0, 140);
+                  return {url: location.href, title: document.title, hasCC: !!window.cc, webgl: gl, body: txt};
+                }""") or {}
+                has_uid = any(c.get("name") == "acf_uid" and c.get("value") for c in (self.ctx.cookies("https://www.douyu.com") or []))
+                log("[加载诊断] has_acf_uid=%s url=%s title=%s hasCC=%s webgl=%s body=%s" % (
+                    has_uid, diag.get("url"), diag.get("title"), diag.get("hasCC"), diag.get("webgl"), diag.get("body"),
+                ))
+                os.makedirs(LOGDIR, exist_ok=True)
+                pg.screenshot(path=os.path.join(LOGDIR, "open_panel_timeout.png"))
+                log("[加载诊断] 已保存超时截图: %s" % os.path.join(LOGDIR, "open_panel_timeout.png"))
+            except Exception as de:
+                log("[加载诊断] 采集失败: %s" % de)
             raise RuntimeError("Cocos 引擎加载超时（未登录？网络？）")
         time.sleep(3)
         if not self.uid:
@@ -2442,6 +2508,45 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
             pass
         return False
 
+    def _notify_md(self, title, heading, summary, round_idx=None, error_text="", event="complete", short=""):
+        acc = f"{self.nn} (`{self.uid}`)" if (self.nn and self.uid) else (self.nn or (f"`{self.uid}`" if self.uid else "未知账号"))
+        mode_lbl = "无敌" if getattr(self, "god", False) else ("限伤" if getattr(self, "limit_dmg", False) else "普通")
+        strat_map = {"default": "默认", "weekly_achievement": "周成就优先", "weekly_perm_optimal": "成就双修"}
+        strat_lbl = strat_map.get(getattr(self, "strategy", "default"), "默认")
+        st = {}
+        try:
+            st = get_current_account_stats() or {}
+        except Exception:
+            pass
+        stamp_txt = None
+        try:
+            bal = get_saved_stamp_balance()
+            if bal and bal.get("count") is not None:
+                stamp_txt = f"**{int(bal['count']):,}** 枚"
+        except Exception:
+            pass
+        fields = [
+            ("账号", acc),
+            ("房间号", f"`{self.rid}`"),
+            ("模式 / 策略", f"{mode_lbl} / {strat_lbl}"),
+        ]
+        if round_idx is not None:
+            fields.append(("本轮完成", f"**{int(round_idx)}** 局"))
+        if st.get("battle_count") is not None and event == "complete":
+            fields.append(("今日场次", f"**{int(st['battle_count'])}** 场"))
+        if stamp_txt:
+            fields.append(("陪伴印章", stamp_txt))
+        fields.append(("时间", f"`{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`"))
+        desp = _format_md_report(
+            heading=heading,
+            summary=summary,
+            fields=fields,
+            rewards=st.get("rewards_total") if event == "complete" else None,
+            error_text=error_text,
+        )
+        opts = {"short": short[:60]} if short else None
+        _send_wechat(title, desp, options=opts, log_fn=log, event=event)
+
     def run(self):
         self.start_browser()
         try:
@@ -2466,16 +2571,31 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
                     log_summary("收到停止信号或浏览器已关闭，退出挂机")
                     break
                 if self.rounds and idx >= self.rounds:
-                    if self.round_mode == "custom":
-                        log_summary("已完成自定义目标局数（%d 局），自动退出挂机" % self.rounds)
-                    else:
-                        log_summary("已完成 %d 局，退出挂机" % self.rounds)
+                    msg = ("已完成自定义目标局数（%d 局），自动退出挂机" % self.rounds) if self.round_mode == "custom" else ("已完成 %d 局，退出挂机" % self.rounds)
+                    log_summary(msg)
+                    self._notify_md(
+                        "魔法骑士 · 挂机完成",
+                        "✅ 魔法骑士 · 挂机完成",
+                        msg,
+                        round_idx=idx,
+                        event="complete",
+                        short=f"{self.nn or self.uid} 已完成 {idx} 局",
+                    )
                     break
                 if self._should_rest():
                     self.rest_break()
                     continue
                 if self.free_left is not None and self.free_left <= 0:
-                    log_summary("每日体力已用完（剩余 0），自动结束挂机")
+                    msg = "每日体力已用完（剩余 0），自动结束挂机"
+                    log_summary(msg)
+                    self._notify_md(
+                        "魔法骑士 · 体力耗尽",
+                        "✅ 魔法骑士 · 体力耗尽",
+                        f"本轮完成 **{idx}** 局，{msg}",
+                        round_idx=idx,
+                        event="complete",
+                        short=f"体力耗尽，本轮完成 {idx} 局",
+                    )
                     break
                 pay_hit = self.detect_pay_modal()
                 if pay_hit:
@@ -2518,7 +2638,17 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
                         self.sh("start_fail_%d" % idx)
                         self.recover_home()
                     elif fail >= 12:
-                        log_summary("连续 %d 次无法开始，判定异常，退出挂机" % fail)
+                        msg = "连续 %d 次无法开始，判定异常，退出挂机" % fail
+                        log_summary(msg)
+                        self._notify_md(
+                            "魔法骑士 · 挂机异常停止",
+                            "⚠️ 魔法骑士 · 挂机异常停止",
+                            "连续失败次数过多，已自动停止当前任务。",
+                            round_idx=idx,
+                            error_text=msg,
+                            event="error",
+                            short="连续失败，挂机已异常停止",
+                        )
                         break
                     time.sleep(8)
                     continue
@@ -2542,7 +2672,17 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
                     except Exception:
                         pass
                     if no_fight_fail >= 6:
-                        log_summary("连续 %d 次无法进入战斗（可能体力耗尽或页面异常），自动停止" % no_fight_fail)
+                        msg = "连续 %d 次无法进入战斗（可能体力耗尽或页面异常），自动停止" % no_fight_fail
+                        log_summary(msg)
+                        self._notify_md(
+                            "魔法骑士 · 挂机异常停止",
+                            "⚠️ 魔法骑士 · 挂机异常停止",
+                            "连续未进入战斗，已自动停止当前任务。",
+                            round_idx=idx,
+                            error_text=msg,
+                            event="error",
+                            short="未进入战斗，挂机已异常停止",
+                        )
                         break
                     if need_refresh or no_fight_fail in (2, 4):
                         self.recover_home()
@@ -2575,7 +2715,16 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
                 if self.rounds and idx >= self.rounds:
                     continue                 # 已是最后一局，不必等待
                 if self.free_left is not None and self.free_left <= 0:
-                    log_summary("每日体力已用完（剩余 0），自动结束挂机")
+                    msg = "每日体力已用完（剩余 0），自动结束挂机"
+                    log_summary(msg)
+                    self._notify_md(
+                        "魔法骑士 · 体力耗尽",
+                        "✅ 魔法骑士 · 体力耗尽",
+                        f"本轮完成 **{idx}** 局，{msg}",
+                        round_idx=idx,
+                        event="complete",
+                        short=f"体力耗尽，本轮完成 {idx} 局",
+                    )
                     break
                 if self._stop:
                     break
@@ -2594,6 +2743,14 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
             log_summary("手动停止")
         except Exception as e:
             log_exc("挂机主循环异常", e)
+            self._notify_md(
+                "魔法骑士 · 主循环报错",
+                "⚠️ 魔法骑士 · 主循环报错",
+                "挂机主循环发生未捕获异常，已停止运行。",
+                error_text=str(e),
+                event="error",
+                short=f"报错：{str(e)[:40]}",
+            )
             raise
         finally:
             self.stop()
@@ -2710,6 +2867,281 @@ def open_login(timeout=900):
     log("登录窗口已关闭，登录态已保存到 %s" % PROFILE)
 
 
+class WebQRLoginSession:
+    """无头浏览器扫码登录会话（供 HTTP Web UI 端口直接展示二维码与轮询登录状态）。"""
+
+    _LOGIN_URL = "https://passport.douyu.com/member/login"
+    _JS_DETECT_LOGIN = r"""() => {
+      const text = (document.body && document.body.innerText) || '';
+      const expired = /二维码已失效|二维码已过期|点击刷新|重新获取/.test(text);
+      const scanned = /扫描成功|请在手机上确认|已扫码/.test(text);
+      const sels = [
+        '.login-box', '.layout-Login', '.login-container',
+        '[class*="qrcode"]', '[class*="Qrcode"]', '[class*="login-scan"]',
+        '[class*="scanCode"]', '[class*="loginBox"]', 'iframe'
+      ];
+      let best = null;
+      const vw = window.innerWidth || 1000, vh = window.innerHeight || 720;
+      for (const sel of sels) {
+        for (const el of document.querySelectorAll(sel)) {
+          const r = el.getBoundingClientRect();
+          if (r.width >= 160 && r.height >= 160 && r.width <= vw * 0.92 && r.height <= vh * 0.92) {
+            const st = window.getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) continue;
+            const area = r.width * r.height;
+            if (!best || (area < best.area && area >= 28000)) {
+              best = {x: r.x, y: r.y, width: r.width, height: r.height, area};
+            }
+          }
+        }
+      }
+      return {expired, scanned, clip: best ? {x: best.x, y: best.y, width: best.width, height: best.height} : null};
+    }"""
+
+    def __init__(self, on_update=None, on_complete=None):
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._refresh_ev = threading.Event()
+        self._on_update = on_update
+        self._on_complete = on_complete
+        self._thread = None
+        self._state = {
+            "status": "idle",
+            "message": "",
+            "image_uri": "",
+            "updated_at": 0,
+            "uid": "",
+            "nickname": "",
+        }
+
+    def get_state(self):
+        with self._lock:
+            return dict(self._state)
+
+    def is_active(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def _set_state(self, **kw):
+        with self._lock:
+            self._state.update(kw)
+            self._state["updated_at"] = int(time.time() * 1000)
+            snap = dict(self._state)
+        if self._on_update:
+            try:
+                self._on_update(snap)
+            except Exception:
+                pass
+        return snap
+
+    def start(self, timeout=180):
+        if self.is_active():
+            return False
+        if not CHROME:
+            self._set_state(status="error", message="未检测到 Chrome/Chromium 浏览器，无法生成登录二维码", image_uri="")
+            return False
+        self._stop.clear()
+        self._refresh_ev.clear()
+        self._set_state(status="starting", message="正在启动无头浏览器并加载斗鱼登录页…", image_uri="", uid="", nickname="")
+        self._thread = threading.Thread(target=self._run, args=(int(timeout),), daemon=True)
+        self._thread.start()
+        return True
+
+    def refresh(self):
+        self._refresh_ev.set()
+
+    def cancel(self):
+        self._stop.set()
+        self._refresh_ev.set()
+
+    def _capture_uri(self, page, raw_clip=None, vw=1000, vh=720):
+        import base64
+        clip = None
+        if raw_clip:
+            pad = 24
+            x = max(0, int(raw_clip["x"]) - pad)
+            y = max(0, int(raw_clip["y"]) - pad)
+            w = min(vw - x, int(raw_clip["width"]) + pad * 2)
+            h = min(vh - y, int(raw_clip["height"]) + pad * 2)
+            if w >= 160 and h >= 160:
+                clip = {"x": x, "y": y, "width": w, "height": h, "scale": 1}
+        png = page.screenshot(clip=clip)
+        return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+    def _try_click_qr_tab(self, page):
+        try:
+            page.evaluate(r"""() => {
+              const keys = ['扫码登录', '二维码登录', '扫码'];
+              for (const el of document.querySelectorAll('a,button,span,div,li')) {
+                const t = (el.innerText || '').trim();
+                if (t.length > 0 && t.length <= 8 && keys.some(k => t.includes(k))) {
+                  const r = el.getBoundingClientRect();
+                  if (r.width > 10 && r.height > 10) { el.click(); return true; }
+                }
+              }
+              return false;
+            }""")
+        except Exception:
+            pass
+
+    def _fetch_avatar_silent(self, uid, ck_header):
+        try:
+            import urllib.parse
+            import urllib.request
+            ctn = ""
+            for part in (ck_header or "").split(";"):
+                k, sep, v = part.strip().partition("=")
+                if sep and k.strip() == "acf_ccn":
+                    ctn = v.strip()
+                    break
+            body = urllib.parse.urlencode({"rid": str(DEFAULT_RID), "uid": str(uid), "ctn": ctn}).encode("utf-8")
+            req = urllib.request.Request(
+                "https://www.douyu.com/japi/revenuenc/web/acthero/basics/panelInfo",
+                data=body,
+                method="POST",
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": ck_header,
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=8) as r:
+                j = json.loads(r.read().decode("utf-8", "ignore"))
+            avt = ((j or {}).get("data") or {}).get("avt")
+            if avt:
+                fetch_and_save_avatar(uid, avt)
+        except Exception:
+            pass
+
+    def _run(self, timeout):
+        import urllib.parse
+        pw = ctx = None
+        tmp_profile = None
+        logged_ok = False
+        try:
+            kill_stale_chrome()
+            pw = sync_playwright().start()
+            vw, vh = 1000, 720
+            # 使用独立临时 profile 承载扫码页面：
+            # 1) 切换账号时保证页面一定是未登录态，必然展示新二维码；
+            # 2) 用户取消扫码时不会破坏原有账号的 chrome_profile 登录态。
+            tmp_profile = tempfile.mkdtemp(prefix="mk_qr_login_")
+            ctx, _exe = launch_persistent(pw, tmp_profile, headless=True, viewport=(vw, vh))
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+
+            page.goto(self._LOGIN_URL, timeout=45000)
+            self._stop.wait(1.6)
+            if self._stop.is_set():
+                self._set_state(status="cancelled", message="已取消扫码登录", image_uri="")
+                return
+            self._try_click_qr_tab(page)
+            self._stop.wait(0.8)
+
+            t0 = time.monotonic()
+            last_shot_ts = 0.0
+            while not self._stop.is_set() and (time.monotonic() - t0) < timeout:
+                if self._refresh_ev.is_set():
+                    self._refresh_ev.clear()
+                    self._set_state(status="starting", message="正在刷新登录二维码…")
+                    try:
+                        page.goto(self._LOGIN_URL, timeout=45000)
+                        self._stop.wait(1.4)
+                        self._try_click_qr_tab(page)
+                        self._stop.wait(0.6)
+                        t0 = time.monotonic()
+                        last_shot_ts = 0.0
+                    except Exception as e:
+                        self._set_state(status="error", message=f"刷新二维码失败：{str(e)[:80]}")
+                        return
+
+                cookies = ctx.cookies("https://www.douyu.com") or []
+                ck_map = {c.get("name"): c.get("value") for c in cookies if c.get("name")}
+                uid = str(ck_map.get("acf_uid") or "").strip()
+                auth = str(ck_map.get("acf_auth") or "").strip()
+                nn = urllib.parse.unquote(str(ck_map.get("acf_nickname") or ck_map.get("acf_username") or "")).strip()
+
+                if uid and auth:
+                    ck_header = "; ".join("%s=%s" % (k, v) for k, v in ck_map.items())
+                    # 清掉旧账号在主 chrome_profile 内的 Cookies 文件，确保下次开局自动注入新账号 Cookie
+                    for rel in (
+                        os.path.join("Default", "Cookies"),
+                        os.path.join("Default", "Cookies-wal"),
+                        os.path.join("Default", "Cookies-shm"),
+                        os.path.join("Default", "Cookies-journal"),
+                        os.path.join("Default", "Network", "Cookies"),
+                        os.path.join("Default", "Network", "Cookies-wal"),
+                        os.path.join("Default", "Network", "Cookies-shm"),
+                        os.path.join("Default", "Network", "Cookies-journal"),
+                    ):
+                        fp = os.path.join(PROFILE, rel)
+                        if os.path.isfile(fp):
+                            try:
+                                os.remove(fp)
+                            except Exception:
+                                pass
+                    set_current_account(uid, nn)
+                    if ck_header:
+                        save_douyu_cookie(uid, ck_header)
+                    self._fetch_avatar_silent(uid, ck_header)
+                    logged_ok = True
+                    self._set_state(
+                        status="success",
+                        message=f"登录成功：{nn or uid}",
+                        image_uri="",
+                        uid=uid,
+                        nickname=nn or uid,
+                    )
+                    break
+
+                now = time.monotonic()
+                if now - last_shot_ts >= 1.2:
+                    last_shot_ts = now
+                    try:
+                        info = page.evaluate(self._JS_DETECT_LOGIN) or {}
+                    except Exception:
+                        info = {}
+                    try:
+                        img_uri = self._capture_uri(page, info.get("clip"), vw=vw, vh=vh)
+                    except Exception:
+                        img_uri = self.get_state().get("image_uri", "")
+                    if info.get("expired"):
+                        self._set_state(status="expired", message="二维码已过期，请点击「刷新二维码」", image_uri=img_uri)
+                    elif info.get("scanned"):
+                        self._set_state(status="scanned", message="已扫码，请在手机斗鱼 App 上确认登录", image_uri=img_uri)
+                    else:
+                        self._set_state(status="qr_ready", message="请使用手机斗鱼 App 扫码登录 / 切换账号", image_uri=img_uri)
+
+                self._stop.wait(0.8)
+
+            if self._stop.is_set() and not logged_ok:
+                self._set_state(status="cancelled", message="已取消扫码登录", image_uri="")
+            elif not logged_ok:
+                self._set_state(status="expired", message="扫码超时，请点击「刷新二维码」重试")
+        except Exception as e:
+            if not self._stop.is_set():
+                self._set_state(status="error", message=f"扫码登录异常：{str(e)[:120]}", image_uri="")
+        finally:
+            try:
+                if ctx is not None:
+                    ctx.close()
+            except Exception:
+                pass
+            try:
+                if pw is not None:
+                    pw.stop()
+            except Exception:
+                pass
+            if tmp_profile:
+                try:
+                    shutil.rmtree(tmp_profile, ignore_errors=True)
+                except Exception:
+                    pass
+            if self._on_complete:
+                try:
+                    self._on_complete(logged_ok)
+                except Exception:
+                    pass
+
+
 def claim_daily_rewards_standalone(rid=DEFAULT_RID):
     """未启动挂机时独立执行一次每日奖励检测与领取（与自动领取共用同一套核心逻辑）"""
     kill_stale_chrome()
@@ -2775,6 +3207,47 @@ def fetch_backpack_stamp_http(rid=DEFAULT_RID, uid=None, timeout=15):
             if isinstance(it, dict) and (it.get("id") == 3410 or it.get("name") == "陪伴印章"):
                 return max(0, int(it.get("count") or 0))
         return 0
+    except Exception:
+        return None
+
+
+DEFAULT_DAILY_FREE_LIMIT = 10
+
+
+def query_free_left_http(rid=DEFAULT_RID, uid=None, timeout=10):
+    """纯 HTTP 静默查询服务端当日剩余免费体力（leftDayFreeGameNum），失败返回 None"""
+    import urllib.parse
+    import urllib.request
+    rid_val = _parse_rid(rid)
+    uid_s = str(uid or "").strip()
+    if not uid_s:
+        uid_s = str((get_login_account_info() or {}).get("uid") or "").strip()
+    ck = get_saved_douyu_cookie(uid_s)
+    if not ck or not uid_s:
+        return None
+    m = re.search(r"(?:^|;\s*)acf_ccn=([^;]+)", ck)
+    ctn = m.group(1) if m else ""
+    try:
+        body = urllib.parse.urlencode({"rid": rid_val, "uid": uid_s, "ctn": ctn}).encode("utf-8")
+        req = urllib.request.Request(
+            "https://www.douyu.com/japi/revenuenc/web/acthero/basics/panelInfo",
+            data=body,
+            method="POST",
+            headers={
+                "Cookie": ck,
+                "Referer": "https://www.douyu.com/pages/vibe-lab-act202608-game/home?rid=%d&isAnchorSide=0" % rid_val,
+                "Origin": "https://www.douyu.com",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict) or data.get("error") != 0:
+            return None
+        cg = (data.get("data") or {}).get("curGameInfo") or {}
+        raw = cg.get("leftDayFreeGameNum")
+        return None if raw is None else max(0, int(float(raw)))
     except Exception:
         return None
 
@@ -2985,6 +3458,15 @@ def has_login():
         uid = str(st.get("uid") or "").strip()
         if uid and uid != "default":
             return True
+    try:
+        st = get_current_account_stats()
+        uid = str(st.get("uid") or "").strip()
+        if uid and uid != "default":
+            ck = get_saved_douyu_cookie(uid) or ""
+            if "acf_uid=" in ck and "acf_auth=" in ck:
+                return True
+    except Exception:
+        pass
     return False
 
 

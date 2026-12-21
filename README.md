@@ -23,7 +23,7 @@
   - **手动领取前预览确认**：点击一键领奖先纯 HTTP 爬取可领明细与预计总计，确认后再执行领取
 - **节奏控制与后台自动化**：
   - 独立开关控制「对局间隔」与「定时休息」（单调时钟防系统时间跳变，支持主页一键跳过休息）
-  - 支持**静默后台挂机**（无头隐藏浏览器窗口）与**定时自动挂机**（每小时 `:05` 自动检查，当日已满 30 场跳过）
+  - 支持**静默后台挂机**（无头隐藏浏览器窗口）与**定时自动挂机**（每小时 `:05` 优先查询服务端剩余免费体力，无体力自动跳过）
   - 登录后每 10 分钟后台纯 HTTP 静默刷新陪伴印章余额
 - **战绩统计与历史回溯**：按账号隔离持久化至 `daily_stats.json`（线程锁 + 原子替换 + 内存缓存），跨日自动归档至 `logs/stats_archive_*.jsonl`；支持按来源（全部 / 对局 / 每日任务 / 成就）拆分查看与历史日期切换
 - **安全兜底**：严禁消耗骑士币/鱼翅开局；每日 30 次免费体力耗尽或遇到付费弹窗时立即停止（不再等待局间间隔）
@@ -43,7 +43,7 @@
 
 ## Linux 无头服务器版（零第三方依赖）
 
-仅需服务器安装 `python3`（3.9+）与 `chromium` / `google-chrome`，**无需 `pip install`、无需桌面环境、无需 Node.js**，仅部署 5 个纯标准库文件（`cdp_browser.py`、`storage.py`、`strategy.py`、`bot.py`、`server_cli.py`）即可 24×7 运行。
+仅需服务器安装 `python3`（3.9+）与 `chromium` / `google-chrome`，**无需 `pip install`、无需桌面环境、无需 Node.js**，仅部署 6 个纯标准库文件（`cdp_browser.py`、`notifier.py`、`storage.py`、`strategy.py`、`bot.py`、`server_cli.py`）即可 24×7 运行。
 
 ```bash
 # 1. 环境检查 / 自动安装 chromium
@@ -56,7 +56,7 @@ python3 server_cli.py --login-qr
 python3 server_cli.py --status
 python3 server_cli.py --preview-claim ach
 
-# 4. 立即无头挂机 / 24x7 定时守护（每小时 :05 检查，满 30 场跳过）
+# 4. 立即无头挂机 / 24x7 定时守护（每小时 :05 检查剩余免费体力，无体力跳过）
 python3 server_cli.py --run --limit-dmg
 python3 server_cli.py --daemon --limit-dmg --global-strategy weekly_perm_optimal --run-now
 ```

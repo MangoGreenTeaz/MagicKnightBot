@@ -1,6 +1,6 @@
 # 魔法骑士 · Linux 无头服务器部署指南
 
-仅需 **5 个纯标准库 Python 文件**（`cdp_browser.py`、`storage.py`、`strategy.py`、`bot.py`、`server_cli.py`）+ 系统 `chromium` / `google-chrome`，**无需安装任何 Python 第三方依赖（无需 pip / Playwright / Node.js / 桌面环境）**。
+仅需 **6 个纯标准库 Python 文件**（`cdp_browser.py`、`notifier.py`、`storage.py`、`strategy.py`、`bot.py`、`server_cli.py`）+ 系统 `chromium` / `google-chrome`，**无需安装任何 Python 第三方依赖（无需 pip / Playwright / Node.js / 桌面环境）**；如需微信推送，在同目录放置 `.env` 填入 `SERVERCHAN_SENDKEY=...` 即可（自动走标准库 HTTP 回退）。
 
 ## 1. 快速安装（Ubuntu / Debian / Rocky）
 ```bash
@@ -23,8 +23,11 @@ python3 server_cli.py --status
 # 立即无头挂机（默认限伤模式，耗尽当日免费体力后退出）
 python3 server_cli.py --run --limit-dmg
 
-# 24x7 后台守护（每小时 :05 检查，当日未满 30 场自动开局，满 30 场跳过）
+# 24x7 后台守护（每小时 :05 检查服务端剩余免费体力，无体力跳过）
 python3 server_cli.py --daemon --limit-dmg --global-strategy weekly_perm_optimal --run-now
+
+# Web 控制台端口访问（公网需在 .env 配置 MK_WEB_USER / MK_WEB_PASS）
+python3 server_cli.py --web --host 0.0.0.0 --port 8765
 
 # 领取前只读预览 / 确认领取
 python3 server_cli.py --preview-claim ach
