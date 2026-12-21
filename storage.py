@@ -58,7 +58,10 @@ DEFAULT_SHOW_HEADER_STAMP = True
 DEFAULT_MINIMIZE_TO_TRAY = False
 DEFAULT_NOTIFY_ON_STOP = False
 DEFAULT_NOTIFY_ENABLED = True
+DEFAULT_NOTIFY_PROVIDER = "serverchan"
 DEFAULT_NOTIFY_SENDKEY = ""
+DEFAULT_NOTIFY_QMSG_KEY = ""
+DEFAULT_NOTIFY_QMSG_GROUP = ""
 DEFAULT_NOTIFY_ON_COMPLETE = True
 DEFAULT_NOTIFY_ON_ERROR = True
 DEFAULT_AUTO_SCHEDULE_ENABLED = False
@@ -216,12 +219,34 @@ def get_saved_rid():
     raw = str(_load_config_ro().get("rid") or "").strip()
     return raw if (raw.isdigit() and int(raw) > 0) else ""
 
+def get_saved_notify_provider():
+    p = str(_load_config_ro().get("notify_provider") or DEFAULT_NOTIFY_PROVIDER).strip().lower()
+    return p if p in ("serverchan", "qmsg") else DEFAULT_NOTIFY_PROVIDER
+
+def save_notify_provider(provider):
+    p = str(provider or DEFAULT_NOTIFY_PROVIDER).strip().lower()
+    return update_config({"notify_provider": p if p in ("serverchan", "qmsg") else DEFAULT_NOTIFY_PROVIDER})
+
 def get_saved_notify_sendkey():
     return str(_load_config_ro().get("notify_sendkey") or "").strip()
 
 def save_notify_sendkey(sendkey):
     s = str(sendkey or "").strip()
     return update_config({"notify_sendkey": s if s else None})
+
+def get_saved_notify_qmsg_key():
+    return str(_load_config_ro().get("notify_qmsg_key") or "").strip()
+
+def save_notify_qmsg_key(key):
+    s = str(key or "").strip()
+    return update_config({"notify_qmsg_key": s if s else None})
+
+def get_saved_notify_qmsg_group():
+    return str(_load_config_ro().get("notify_qmsg_group") or "").strip()
+
+def save_notify_qmsg_group(group):
+    s = str(group or "").strip()
+    return update_config({"notify_qmsg_group": s if s else None})
 
 def save_rid(rid):
     val = str(rid or "").strip()
@@ -703,6 +728,53 @@ def _cookie_cache_file():
     return os.path.join(_cfg_attr("LOGDIR", LOGDIR), ".douyu_cookies.json")
 
 
+_COOKIE_LOCK = threading.RLock()
+_COOKIE_CACHE = None  # (sig, dict)
+COOKIE_FILE_RELS = (
+    os.path.join("Default", "Cookies"),
+    os.path.join("Default", "Cookies-wal"),
+    os.path.join("Default", "Cookies-shm"),
+    os.path.join("Default", "Cookies-journal"),
+    os.path.join("Default", "Network", "Cookies"),
+    os.path.join("Default", "Network", "Cookies-wal"),
+    os.path.join("Default", "Network", "Cookies-shm"),
+    os.path.join("Default", "Network", "Cookies-journal"),
+)
+
+
+def clear_profile_cookie_files(profile_dir):
+    removed = 0
+    for rel in COOKIE_FILE_RELS:
+        fp = os.path.join(profile_dir, rel)
+        if os.path.isfile(fp):
+            try:
+                os.remove(fp)
+                removed += 1
+            except Exception:
+                pass
+    return removed
+
+
+def _load_cookie_cache_ro():
+    global _COOKIE_CACHE
+    p = _cookie_cache_file()
+    sig = _file_sig(p)
+    with _COOKIE_LOCK:
+        if sig is None:
+            _COOKIE_CACHE = (None, {})
+            return {}
+        if _COOKIE_CACHE is not None and _COOKIE_CACHE[0] == sig:
+            return _COOKIE_CACHE[1]
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            data = raw if isinstance(raw, dict) else {}
+        except Exception:
+            data = {}
+        _COOKIE_CACHE = (sig, data)
+        return data
+
+
 def get_saved_douyu_cookie(uid=None):
     uid_key = str(uid or "").strip()
     if not uid_key or uid_key == "default":
@@ -710,37 +782,28 @@ def get_saved_douyu_cookie(uid=None):
             uid_key = str((_load_stats_raw(for_write=False).get("last_account") or {}).get("uid") or "").strip()
     if not uid_key or uid_key == "default":
         return ""
-    p = _cookie_cache_file()
-    try:
-        if os.path.isfile(p):
-            with open(p, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            if isinstance(raw, dict):
-                return str(raw.get(uid_key) or "").strip()
-    except Exception:
-        pass
-    return ""
+    return str(_load_cookie_cache_ro().get(uid_key) or "").strip()
 
 
 def save_douyu_cookie(uid, cookie_header):
+    global _COOKIE_CACHE
     uid_key, ck = str(uid or "").strip(), str(cookie_header or "").strip()
     if not uid_key or uid_key == "default":
         return
     p = _cookie_cache_file()
-    raw = {}
-    try:
-        if os.path.isfile(p):
-            with open(p, "r", encoding="utf-8") as f:
-                old = json.load(f)
-            if isinstance(old, dict):
-                raw = old
-    except Exception:
-        pass
-    if not ck:
-        if uid_key in raw:
-            raw.pop(uid_key, None)
-            _atomic_write_json(p, raw, indent=None)
-        return
-    if raw.get(uid_key) != ck:
-        raw[uid_key] = ck
-        _atomic_write_json(p, raw, indent=None)
+    with _COOKIE_LOCK:
+        cur = _load_cookie_cache_ro()
+        if not ck:
+            if uid_key not in cur:
+                return
+            nxt = dict(cur)
+            nxt.pop(uid_key, None)
+            if _atomic_write_json(p, nxt, indent=None):
+                _COOKIE_CACHE = (_file_sig(p), nxt)
+            return
+        if cur.get(uid_key) == ck:
+            return
+        nxt = dict(cur)
+        nxt[uid_key] = ck
+        if _atomic_write_json(p, nxt, indent=None):
+            _COOKIE_CACHE = (_file_sig(p), nxt)

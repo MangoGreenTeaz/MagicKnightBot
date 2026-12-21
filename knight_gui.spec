@@ -37,7 +37,7 @@ exe = EXE(
     a.scripts,
     a.binaries,
     a.datas,
-    name="魔法骑士挂机助手",
+    name="MagicKnightBot",
     debug=False,
     strip=False,
     upx=False,

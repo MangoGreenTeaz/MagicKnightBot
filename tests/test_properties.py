@@ -1039,7 +1039,7 @@ class TestPropertiesAndInvariants(unittest.TestCase):
             hdr = {"Authorization": f"Basic {good}"}
             with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=5) as r:
                 self.assertEqual(r.status, 200)
-                self.assertIn("魔法骑士", r.read().decode("utf-8"))
+                self.assertIn("MagicKnightBot", r.read().decode("utf-8"))
 
             req_api = urllib.request.Request(
                 f"http://127.0.0.1:{port}/api/get_init_state",
@@ -1122,6 +1122,119 @@ class TestPropertiesAndInvariants(unittest.TestCase):
                 botmod.PROFILE = orig_prof
                 botmod.get_current_account_stats = orig_get_stats
                 botmod.get_saved_douyu_cookie = orig_get_ck
+
+    def test_prop_qmsg_notifier_plain_conversion_and_routing(self):
+        """Qmsg酱 v3.0 渠道路由、Markdown→纯文本转换、1800 字截断与响应判定（mock）"""
+        import notifier
+        md = notifier.format_markdown_report(
+            heading="✅ 魔法骑士 · 体力耗尽",
+            summary="本轮完成 **10** 局",
+            fields=[("账号", "Tester (`12345`)"), ("房间号", "`84452`")],
+            rewards={"陪伴印章": 58},
+            error_text="",
+        )
+        plain = notifier.markdown_to_plain(md)
+        self.assertIn("体力耗尽", plain)
+        self.assertIn("账号：Tester (12345)", plain)
+        self.assertNotIn("**", plain)
+        self.assertNotIn("| :--- |", plain)
+        self.assertLessEqual(len(notifier.markdown_to_plain("A" * 3000, max_len=1800)), 1800)
+
+        captured = {}
+        orig_qmsg = notifier._send_qmsg
+        def _fake_qmsg(key, msg, group="", timeout=10):
+            captured.update(key=key, msg=msg, group=group)
+            return {"success": True, "code": 0, "message": "操作成功", "data": 42}
+        notifier._send_qmsg = _fake_qmsg
+        try:
+            res = notifier.send_wechat(
+                "测试标题", md,
+                provider="qmsg", qmsg_key="TEST_KEY_123", qmsg_group="987654", force=True,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["provider"], "qmsg")
+            self.assertEqual(captured["key"], "TEST_KEY_123")
+            self.assertEqual(captured["group"], "987654")
+            self.assertNotIn("**", captured["msg"])
+
+            # 未配置 key 时静默跳过
+            skip_res = notifier.send_wechat("t", "d", provider="qmsg", qmsg_key="", force=True)
+            self.assertFalse(skip_res["ok"])
+            self.assertTrue(skip_res["skipped"])
+        finally:
+            notifier._send_qmsg = orig_qmsg
+
+    def test_prop_cookie_switch_cache_and_web_mode_invariants(self):
+        """回归属性测试：Cookie 删除/缓存一致性、切换账号清旧注入新、__MK_WEB_MODE__ 隔离、路径遍历防护与 max_len 边界"""
+        import os, tempfile, urllib.error, urllib.request, threading
+        import notifier, storage, web_server
+
+        # 1) markdown_to_plain max_len 边界不变量
+        self.assertEqual(notifier.markdown_to_plain("hello", max_len=0), "")
+        self.assertEqual(notifier.markdown_to_plain("hello", max_len=1), "…")
+        self.assertEqual(len(notifier.markdown_to_plain("x" * 5000, max_len=1800)), 1800)
+
+        # 2) save_douyu_cookie(uid, "") 必须真正删除缓存，且内存缓存立即同步
+        with tempfile.TemporaryDirectory() as td:
+            orig = (storage.DATA_DIR, storage.STATS_FILE, storage._COOKIE_CACHE)
+            storage.DATA_DIR = td
+            storage.STATS_FILE = os.path.join(td, "daily_stats.json")
+            storage._COOKIE_CACHE = None
+            try:
+                storage.set_current_account("111", "OldUser")
+                storage.save_douyu_cookie("111", "acf_uid=111; acf_auth=old")
+                self.assertIn("acf_uid=111", storage.get_saved_douyu_cookie("111"))
+                storage.save_douyu_cookie("111", "")
+                self.assertEqual(storage.get_saved_douyu_cookie("111"), "")
+
+                # 3) _ensure_browser_login_cookies：浏览器残留旧 UID 111，目标账号 222 -> 必须先 clear 再注入 222
+                storage.set_current_account("222", "NewUser")
+                storage.save_douyu_cookie("222", "acf_uid=222; acf_auth=newtok")
+                ops = []
+                class _FakeCtx:
+                    def cookies(self, url=None): return [{"name": "acf_uid", "value": "111"}]
+                    def clear_cookies(self): ops.append("clear"); return True
+                    def add_cookies(self, cks): ops.append(("add", {c["name"]: c["value"] for c in cks})); return True
+                b = botmod.MagicKnightBot()
+                b.ctx = _FakeCtx()
+                b._ensure_browser_login_cookies()
+                self.assertEqual(ops[0], "clear")
+                self.assertEqual(ops[1][0], "add")
+                self.assertEqual(ops[1][1]["acf_uid"], "222")
+
+                # 4) 缓存错配保护：目标账号 333 但缓存字符串 acf_uid=999 -> 不得注入
+                storage.set_current_account("333", "Other")
+                storage.save_douyu_cookie("333", "acf_uid=999; acf_auth=wrong")
+                ops.clear()
+                b._ensure_browser_login_cookies()
+                self.assertEqual(ops, [])
+            finally:
+                storage.DATA_DIR, storage.STATS_FILE, storage._COOKIE_CACHE = orig
+
+        # 5) web/app.js 只能依赖 __MK_WEB_MODE__，不得因 http: 协议误劫持 pywebview
+        with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "web", "app.js"), encoding="utf-8") as f:
+            app_js = f.read()
+        self.assertIn("window.__MK_WEB_MODE__", app_js)
+        self.assertNotIn('location.protocol === "http:"', app_js)
+
+        # 6) web_server.py 注入 __MK_WEB_MODE__ 且拒绝路径遍历
+        import base64
+        httpd = web_server.create_server(host="127.0.0.1", port=0, user="u", password="p")
+        port = httpd.server_address[1]
+        hdr = {"Authorization": "Basic " + base64.b64encode(b"u:p").decode("ascii")}
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/", headers=hdr), timeout=5) as r:
+                html = r.read().decode("utf-8")
+                self.assertIn("window.__MK_WEB_MODE__=true;", html)
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/../storage.py", headers=hdr), timeout=5)
+            self.assertEqual(cm.exception.code, 404)
+        finally:
+            httpd._mk_ctrl.shutdown()
+            httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":

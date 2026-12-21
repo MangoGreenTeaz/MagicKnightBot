@@ -80,8 +80,11 @@ from storage import (  # noqa: F401
     get_saved_auto_claim_perm_ach, save_auto_claim_perm_ach, get_saved_auto_claim_ach, save_auto_claim_ach,
     get_saved_headless_mode, save_headless_mode, get_saved_show_header_stamp, save_show_header_stamp,
     get_saved_minimize_to_tray, save_minimize_to_tray, get_saved_notify_on_stop, save_notify_on_stop,
-    get_saved_notify_enabled, save_notify_enabled, get_saved_notify_sendkey, save_notify_sendkey,
+    get_saved_notify_enabled, save_notify_enabled, get_saved_notify_provider, save_notify_provider,
+    get_saved_notify_sendkey, save_notify_sendkey, get_saved_notify_qmsg_key, save_notify_qmsg_key,
+    get_saved_notify_qmsg_group, save_notify_qmsg_group,
     get_saved_notify_on_complete, save_notify_on_complete, get_saved_notify_on_error, save_notify_on_error,
+    DEFAULT_NOTIFY_PROVIDER, DEFAULT_NOTIFY_QMSG_KEY, DEFAULT_NOTIFY_QMSG_GROUP,
     get_saved_auto_schedule_enabled, save_auto_schedule_enabled, get_saved_gap, save_gap, _get_saved_range, _save_range,
     get_saved_play_duration, save_play_duration, get_saved_rest_duration, save_rest_duration,
     get_saved_round_mode, save_round_mode, get_saved_custom_rounds, save_custom_rounds, get_saved_theme_mode, save_theme_mode,
@@ -89,7 +92,7 @@ from storage import (  # noqa: F401
     get_saved_window_pos, save_window_pos, get_avatar_path, fetch_and_save_avatar, add_stats_sink, _notify_stats_changed,
     set_current_account, _build_stats_view, get_current_account_stats, get_available_stats_dates,
     get_account_stats_by_date, record_battle_stats, record_source_rewards, get_saved_stamp_balance, save_stamp_balance,
-    get_saved_douyu_cookie, save_douyu_cookie,
+    get_saved_douyu_cookie, save_douyu_cookie, clear_profile_cookie_files,
 )
 
 
@@ -952,6 +955,8 @@ class MagicKnightBot(StrategyMixin):
                 return
             saved_ck = get_saved_douyu_cookie(target_uid or None)
             if not saved_ck or "acf_uid=" not in saved_ck:
+                return
+            if target_uid and (f"acf_uid={target_uid};" not in saved_ck and not saved_ck.endswith(f"acf_uid={target_uid}")):
                 return
             if cur_uid and target_uid and cur_uid != target_uid and hasattr(self.ctx, "clear_cookies"):
                 self.ctx.clear_cookies()
@@ -3062,22 +3067,7 @@ class WebQRLoginSession:
                 if uid and auth:
                     ck_header = "; ".join("%s=%s" % (k, v) for k, v in ck_map.items())
                     # 清掉旧账号在主 chrome_profile 内的 Cookies 文件，确保下次开局自动注入新账号 Cookie
-                    for rel in (
-                        os.path.join("Default", "Cookies"),
-                        os.path.join("Default", "Cookies-wal"),
-                        os.path.join("Default", "Cookies-shm"),
-                        os.path.join("Default", "Cookies-journal"),
-                        os.path.join("Default", "Network", "Cookies"),
-                        os.path.join("Default", "Network", "Cookies-wal"),
-                        os.path.join("Default", "Network", "Cookies-shm"),
-                        os.path.join("Default", "Network", "Cookies-journal"),
-                    ):
-                        fp = os.path.join(PROFILE, rel)
-                        if os.path.isfile(fp):
-                            try:
-                                os.remove(fp)
-                            except Exception:
-                                pass
+                    clear_profile_cookie_files(PROFILE)
                     set_current_account(uid, nn)
                     if ck_header:
                         save_douyu_cookie(uid, ck_header)

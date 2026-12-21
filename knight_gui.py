@@ -225,7 +225,10 @@ class AppController:
             "minimize_to_tray": botmod.get_saved_minimize_to_tray(),
             "notify_on_stop": botmod.get_saved_notify_on_stop(),
             "notify_enabled": botmod.get_saved_notify_enabled(),
+            "notify_provider": botmod.get_saved_notify_provider(),
             "notify_sendkey": botmod.get_saved_notify_sendkey(),
+            "notify_qmsg_key": botmod.get_saved_notify_qmsg_key(),
+            "notify_qmsg_group": botmod.get_saved_notify_qmsg_group(),
             "notify_on_complete": botmod.get_saved_notify_on_complete(),
             "notify_on_error": botmod.get_saved_notify_on_error(),
             "auto_schedule_enabled": botmod.get_saved_auto_schedule_enabled(),
@@ -421,7 +424,7 @@ class AppController:
                     new_summary.extend(ev["summary_logs"])
                 if ev.get("debug_logs"):
                     new_debug.extend(ev["debug_logs"])
-                for k in ("toast", "dialog", "claim_done", "account", "stats", "status", "qr_login"):
+                for k in ("toast", "dialog", "claim_done", "push_test_done", "account", "stats", "status", "qr_login"):
                     if k in ev:
                         batch[k] = ev[k]
 
@@ -866,22 +869,7 @@ class AppController:
             botmod.set_current_account("default", "")
         except Exception:
             pass
-        for rel in (
-            os.path.join("Default", "Cookies"),
-            os.path.join("Default", "Cookies-wal"),
-            os.path.join("Default", "Cookies-shm"),
-            os.path.join("Default", "Cookies-journal"),
-            os.path.join("Default", "Network", "Cookies"),
-            os.path.join("Default", "Network", "Cookies-wal"),
-            os.path.join("Default", "Network", "Cookies-shm"),
-            os.path.join("Default", "Network", "Cookies-journal"),
-        ):
-            fp = os.path.join(botmod.PROFILE, rel)
-            if os.path.isfile(fp):
-                try:
-                    os.remove(fp)
-                except Exception:
-                    pass
+        botmod.clear_profile_cookie_files(botmod.PROFILE)
         self._stamp_warn_active = False
         return {
             "ok": True,
@@ -1007,7 +995,10 @@ class BridgeAPI:
             "minimize_to_tray": bool(cfg.get("minimize_to_tray", False)),
             "notify_on_stop": bool(cfg.get("notify_on_stop", False)),
             "notify_enabled": bool(cfg.get("notify_enabled", botmod.DEFAULT_NOTIFY_ENABLED)),
+            "notify_provider": cfg.get("notify_provider") if cfg.get("notify_provider") in ("serverchan", "qmsg") else botmod.DEFAULT_NOTIFY_PROVIDER,
             "notify_sendkey": str(cfg.get("notify_sendkey") or "").strip() or None,
+            "notify_qmsg_key": str(cfg.get("notify_qmsg_key") or "").strip() or None,
+            "notify_qmsg_group": str(cfg.get("notify_qmsg_group") or "").strip() or None,
             "notify_on_complete": bool(cfg.get("notify_on_complete", botmod.DEFAULT_NOTIFY_ON_COMPLETE)),
             "notify_on_error": bool(cfg.get("notify_on_error", botmod.DEFAULT_NOTIFY_ON_ERROR)),
             "auto_schedule_enabled": bool(cfg.get("auto_schedule_enabled", False)),
@@ -1029,33 +1020,58 @@ class BridgeAPI:
             "stamp_limit_threshold": botmod.DEFAULT_STAMP_LIMIT_THRESHOLD, "headless_mode": botmod.DEFAULT_HEADLESS_MODE,
             "show_header_stamp": botmod.DEFAULT_SHOW_HEADER_STAMP, "minimize_to_tray": botmod.DEFAULT_MINIMIZE_TO_TRAY,
             "notify_on_stop": botmod.DEFAULT_NOTIFY_ON_STOP, "notify_enabled": botmod.DEFAULT_NOTIFY_ENABLED,
-            "notify_sendkey": "", "notify_on_complete": botmod.DEFAULT_NOTIFY_ON_COMPLETE,
+            "notify_provider": botmod.DEFAULT_NOTIFY_PROVIDER,
+            "notify_sendkey": "", "notify_qmsg_key": "", "notify_qmsg_group": "",
+            "notify_on_complete": botmod.DEFAULT_NOTIFY_ON_COMPLETE,
             "notify_on_error": botmod.DEFAULT_NOTIFY_ON_ERROR, "auto_schedule_enabled": botmod.DEFAULT_AUTO_SCHEDULE_ENABLED,
         })
 
-    def test_push_notification(self, sendkey=""):
+    def test_push_notification(self, sendkey="", provider=None, qmsg_key="", qmsg_group=""):
         import notifier
-        sk = str(sendkey or "").strip() or None
-        desp = notifier.format_markdown_report(
-            heading="✅ 魔法骑士 · 推送测试",
-            summary="如果你在微信收到这条消息，说明 **Server酱 Markdown 推送** 配置正确！",
-            fields=[
-                ("状态", "正常连接"),
-                ("时间", f"`{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`"),
-            ],
-        )
-        res = notifier.send_wechat(
-            "魔法骑士 · 推送测试",
-            desp,
-            options={"short": "推送配置测试成功"},
-            sendkey=sk,
-            force=True,
-        )
-        if res.get("ok"):
-            self._ctrl._log("[系统] Server酱测试推送已发送", "win")
-        else:
-            self._ctrl._log(f"[系统] Server酱测试推送未发送：{res.get('message') or res.get('response')}", "warn")
-        return res
+        prov = str(provider or notifier.get_provider()).strip().lower()
+        if prov not in ("serverchan", "qmsg"):
+            prov = "serverchan"
+        is_qmsg = prov == "qmsg"
+        label = "Qmsg酱" if is_qmsg else "Server酱"
+        sk_arg = str(sendkey or "").strip() or None
+        qk_arg = str(qmsg_key or "").strip() or None
+        qg_arg = str(qmsg_group or "").strip() or None
+
+        def _worker():
+            try:
+                desp = notifier.format_markdown_report(
+                    heading="✅ MagicKnightBot · 推送测试",
+                    summary=f"如果你收到这条消息，说明 **{label} 推送** 配置正确！",
+                    fields=[
+                        ("渠道", "Qmsg酱（QQ）" if is_qmsg else "Server酱（微信）"),
+                        ("状态", "正常连接"),
+                        ("时间", f"`{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`"),
+                    ],
+                )
+                res = notifier.send_wechat(
+                    "MagicKnightBot · 推送测试",
+                    desp,
+                    options={"short": "推送配置测试成功"},
+                    sendkey=sk_arg,
+                    provider=prov,
+                    qmsg_key=qk_arg,
+                    qmsg_group=qg_arg,
+                    force=True,
+                )
+                if res.get("ok"):
+                    self._ctrl._log(f"[系统] {label}测试推送已发送", "win")
+                    toast = "测试通知已发送，请查收 QQ" if is_qmsg else "测试通知已发送，请查收微信"
+                else:
+                    reason = res.get("message") or str(res.get("response") or "请检查密钥配置")
+                    self._ctrl._log(f"[系统] {label}测试推送未发送：{reason}", "warn")
+                    toast = f"推送失败：{reason}"
+            except Exception as e:
+                self._ctrl._log(f"[系统] {label}测试推送异常：{e}", "warn")
+                toast = f"推送异常：{e}"
+            self._ctrl._emit_ui({"toast": toast, "push_test_done": True})
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True, "async": True}
 
     def get_battle_history(self, date_str=""):
         dates = botmod.get_available_stats_dates() or [botmod._today_str()]
@@ -1136,7 +1152,7 @@ def main():
     x, y = _get_saved_valid_window_pos(960, 690)
 
     win = webview.create_window(
-        "魔法骑士 · 自动挂机助手",
+        "MagicKnightBot",
         url=html_path,
         js_api=api,
         width=960,

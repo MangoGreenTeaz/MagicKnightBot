@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Server酱（ServerChan）微信通知封装。
+"""消息通知封装（支持 Server酱微信 / Qmsg酱 QQ，纯标准库 urllib 兜底）。
 
-优先使用官方 serverchan-sdk（自动兼容 Turbo / SC3 / Max）；
-若未安装 SDK（如 Linux 零依赖无头部署），自动回退至标准库 urllib 直调。
-密钥从环境变量 SERVERCHAN_SENDKEY（或同目录 .env 文件）读取。
+- Server酱：优先使用官方 serverchan-sdk（兼容 Turbo / SC3 / Max），未安装时回退 urllib。
+- Qmsg酱 v3.0：POST https://qmsg.zendee.cn/v3/send/{key}（form: msg, optional group），
+  自动将 Markdown 转为纯文本并限制在 1800 字符内；每日 500 条，限流 1 条/3 秒。
 """
 import datetime
 import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +41,14 @@ def _load_dotenv_once():
         pass
 
 
+def get_provider():
+    try:
+        import storage
+        return storage.get_saved_notify_provider()
+    except Exception:
+        return "serverchan"
+
+
 def get_sendkey():
     try:
         import storage
@@ -49,6 +59,30 @@ def get_sendkey():
         pass
     _load_dotenv_once()
     return str(os.environ.get("SERVERCHAN_SENDKEY") or "").strip()
+
+
+def get_qmsg_key():
+    try:
+        import storage
+        cfg_k = storage.get_saved_notify_qmsg_key()
+        if cfg_k:
+            return cfg_k
+    except Exception:
+        pass
+    _load_dotenv_once()
+    return str(os.environ.get("QMSG_KEY") or "").strip()
+
+
+def get_qmsg_group():
+    try:
+        import storage
+        cfg_g = storage.get_saved_notify_qmsg_group()
+        if cfg_g:
+            return cfg_g
+    except Exception:
+        pass
+    _load_dotenv_once()
+    return str(os.environ.get("QMSG_GROUP") or "").strip()
 
 
 def should_notify(event="complete"):
@@ -93,8 +127,15 @@ def _send_via_urllib(sendkey, title, desp="", options=None, timeout=10):
         method="POST",
         headers={"Content-Type": "application/json;charset=utf-8"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "ignore")
+        try:
+            return json.loads(raw)
+        except Exception:
+            return {"success": False, "code": e.code, "message": raw or str(e)}
 
 
 def format_markdown_report(heading, summary="", fields=None, rewards=None, error_text=""):
@@ -123,15 +164,107 @@ def format_markdown_report(heading, summary="", fields=None, rewards=None, error
     return "\n".join(lines).strip()
 
 
-def send_wechat(title, desp="", options=None, sendkey=None, log_fn=None, event=None, force=False):
-    """发送 Server酱微信通知（未配置密钥或开关关闭时静默跳过，永不抛出异常）。"""
+_RE_MD_SEP = re.compile(r"^\|[\s:\-\|]+\|$")
+_RE_MD_HDR = re.compile(r"^#{1,6}\s+")
+_RE_MD_QUOTE = re.compile(r"^>\s*")
+
+
+def markdown_to_plain(md_text, max_len=1800):
+    """将 Markdown 通知正文转换为适合 QQ（Qmsg酱）阅读的纯文本，并限制在 max_len 字符内。"""
+    if max_len <= 0:
+        return ""
+    out = []
+    in_code = False
+    for raw in str(md_text or "").splitlines():
+        line = raw.rstrip()
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            out.append(line)
+            continue
+        s = line.strip()
+        if not s:
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        if _RE_MD_SEP.match(s):
+            continue
+        if s[0] == "|" and s[-1] == "|":
+            cells = [c.strip().replace("\\|", "|") for c in s[1:-1].split("|")]
+            if len(cells) == 2 and cells[0] == "项目" and cells[1] == "内容":
+                continue
+            s = "：".join(cells)
+        else:
+            s = _RE_MD_QUOTE.sub("", _RE_MD_HDR.sub("", s))
+        if "**" in s:
+            s = s.replace("**", "")
+        if "`" in s:
+            s = s.replace("`", "")
+        out.append(s)
+    text = "\n".join(out).strip()
+    if len(text) > max_len:
+        return "…" if max_len == 1 else (text[: max_len - 1].rstrip() + "…")
+    return text
+
+
+def _send_qmsg(key, msg, group="", timeout=10):
+    url = f"https://qmsg.zendee.cn/v3/send/{urllib.parse.quote(str(key).strip(), safe='')}"
+    form = {"msg": str(msg)[:1800]}
+    grp = str(group or "").strip()
+    if grp:
+        form["group"] = grp
+    data = urllib.parse.urlencode(form).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "ignore")
+        try:
+            return json.loads(raw)
+        except Exception:
+            return {"success": False, "code": e.code, "message": raw or str(e)}
+
+
+def send_wechat(title, desp="", options=None, sendkey=None, log_fn=None, event=None, force=False,
+                provider=None, qmsg_key=None, qmsg_group=None):
+    """按当前推送渠道发送通知（Server酱微信 / Qmsg酱 QQ）；未配置或开关关闭时静默跳过，永不抛出异常。"""
     if not force and event and not should_notify(event):
         return {"ok": False, "skipped": True, "message": f"已关闭 {event} 通知"}
+    prov = str(provider if provider is not None else get_provider()).strip().lower()
+    if prov not in ("serverchan", "qmsg"):
+        prov = "serverchan"
+    clean_title = re.sub(r"[\r\n]+", " ", str(title or "魔法骑士通知")).strip()[:120] or "魔法骑士通知"
+    clean_desp = str(desp or "")
+
+    if prov == "qmsg":
+        qk = str(qmsg_key if qmsg_key is not None else get_qmsg_key()).strip()
+        qg = str(qmsg_group if qmsg_group is not None else get_qmsg_group()).strip()
+        if not qk or "xxxx" in qk:
+            return {"ok": False, "skipped": True, "message": "未配置 Qmsg API Key（QMSG_KEY）"}
+        body_plain = markdown_to_plain(clean_desp, max_len=1800)
+        if not body_plain:
+            body_plain = clean_title
+        try:
+            res = _send_qmsg(qk, body_plain, group=qg)
+            ok = isinstance(res, dict) and (bool(res.get("success")) or int(res.get("code", -1)) == 0)
+            if not ok and log_fn:
+                log_fn(f"[Qmsg酱] 推送失败: {res}")
+            return {"ok": ok, "skipped": False, "provider": "qmsg", "response": res, "message": (res.get("message") if isinstance(res, dict) else "")}
+        except Exception as e:
+            if log_fn:
+                log_fn(f"[Qmsg酱] 推送异常: {e}")
+            return {"ok": False, "skipped": False, "provider": "qmsg", "message": str(e)}
+
     sk = str(sendkey if sendkey is not None else get_sendkey()).strip()
     if not sk or "xxxx" in sk:
         return {"ok": False, "skipped": True, "message": "未配置 SERVERCHAN_SENDKEY"}
-    clean_title = re.sub(r"[\r\n]+", " ", str(title or "魔法骑士通知")).strip()[:120] or "魔法骑士通知"
-    clean_desp = str(desp or "")
     opts = dict(options) if options else {}
     try:
         try:
@@ -142,11 +275,11 @@ def send_wechat(title, desp="", options=None, sendkey=None, log_fn=None, event=N
         ok = isinstance(res, dict) and int(res.get("code", -1)) == 0
         if not ok and log_fn:
             log_fn(f"[Server酱] 推送失败: {res}")
-        return {"ok": ok, "skipped": False, "response": res}
+        return {"ok": ok, "skipped": False, "provider": "serverchan", "response": res}
     except Exception as e:
         if log_fn:
             log_fn(f"[Server酱] 推送异常: {e}")
-        return {"ok": False, "skipped": False, "message": str(e)}
+        return {"ok": False, "skipped": False, "provider": "serverchan", "message": str(e)}
 
 
 if __name__ == "__main__":

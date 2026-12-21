@@ -120,8 +120,13 @@ def create_server(host="0.0.0.0", port=8765, user=None, password=None, allow_no_
                 return self._send_json({"seq": cur_seq, "batches": items})
 
             rel = "index.html" if path in ("/", "") else path.lstrip("/")
-            full = os.path.normpath(os.path.join(_STATIC_DIR, rel))
-            if not full.startswith(os.path.normpath(_STATIC_DIR)) or not os.path.isfile(full):
+            base_dir = os.path.normpath(_STATIC_DIR)
+            full = os.path.normpath(os.path.join(base_dir, rel))
+            try:
+                safe = os.path.commonpath([full, base_dir]) == base_dir
+            except ValueError:
+                safe = False
+            if not safe or not os.path.isfile(full):
                 self.send_error(404)
                 return
             mime = mimetypes.guess_type(full)[0] or "application/octet-stream"
@@ -129,6 +134,8 @@ def create_server(host="0.0.0.0", port=8765, user=None, password=None, allow_no_
                 mime += "; charset=utf-8"
             with open(full, "rb") as f:
                 data = f.read()
+            if rel == "index.html":
+                data = data.replace(b"</head>", b"<script>window.__MK_WEB_MODE__=true;</script></head>", 1)
             self.send_response(200)
             self.send_header("Content-Type", mime)
             self.send_header("Cache-Control", "no-store")
