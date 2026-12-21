@@ -511,7 +511,11 @@ const _handleTestPush = async () => {
     );
     if (res && !res.async) {
       window.resetTestPushButtons();
-      if (res.ok) showToast(isQmsg ? "测试通知已发送，请查收 QQ" : "测试通知已发送，请查收微信");
+      const ppCh = ($("set-notify-pushplus-channel") && $("set-notify-pushplus-channel").value) || "cmcc";
+      const okTip = isPp
+        ? (ppCh === "cmcc" ? "测试通知已发送，请查收 5G 消息" : "测试通知已发送，请查收微信")
+        : (isQmsg ? "测试通知已发送，请查收 QQ" : "测试通知已发送，请查收微信");
+      if (res.ok) showToast(okTip);
       else showToast((res && res.message) || "发送失败，请检查密钥配置");
     }
   } catch (_) {

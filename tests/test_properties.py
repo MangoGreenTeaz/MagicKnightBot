@@ -375,7 +375,10 @@ class TestPropertiesAndInvariants(unittest.TestCase):
 
         unlocked = [{"hcid": 4, "hid": 1, "level": 7}, {"hcid": 2, "hid": 2, "level": 3}]
         hero_prog = {4: (10, 30), 2: (0, 30)}
-        b._update_deferred_innate_skills(unlocked, active_hcid=4, hero_prog=hero_prog)
+        # 1) 周初（周一，余量 70 场）：扣除当前英雄还差 20 场，余量 50 场 -> 避让待出战英雄（月光斩）
+        import datetime as _dt
+        mon_ts = _dt.datetime(2026, 12, 21, 12, 0, 0, tzinfo=_dt.timezone(_dt.timedelta(hours=8))).timestamp()
+        b._update_deferred_innate_skills(unlocked, active_hcid=4, hero_prog=hero_prog, now_ts=mon_ts)
         self.assertEqual(b.deferred_innate_skills, {"月光斩"})
 
         # 新卡：非暂避未完成技能(陨石) > 暂避未完成技能(月光斩) > 已完成技能(火球)
@@ -1429,6 +1432,95 @@ class TestPropertiesAndInvariants(unittest.TestCase):
             botmod.get_saved_notify_detail_mode = orig_mode
             botmod.get_current_account_stats = orig_stats
             botmod.get_saved_stamp_balance = orig_bal
+
+    def test_prop_pay_modal_close_and_stamina_complete_notify(self):
+        """付费弹窗处理：体力耗尽弹窗关闭后正常结束并发送 complete 推送；非体力付费弹窗关闭后继续流程，连续3次停机"""
+        b = botmod.MagicKnightBot(rid=84452)
+        b.free_left = 1
+        events = []
+        closed = []
+        b.sh = lambda name: None
+        b.close_pay_modal = lambda: closed.append(True) or True
+        b._notify_md = lambda title, heading, summary, round_idx=None, error_text="", event="complete", short="": events.append((event, title, round_idx))
+
+        # 1) 非体力付费弹窗 -> 前2次关闭并继续，第3次停机报警
+        self.assertFalse(b._handle_pay_modal_hit("kw:立即充值", 2))
+        self.assertFalse(b._handle_pay_modal_hit("kw:确认支付", 2))
+        self.assertEqual(len(events), 0)
+        self.assertTrue(b._handle_pay_modal_hit("kw:确认支付", 2))
+        self.assertEqual(events[-1][0], "error")
+
+        # 2) 获取体力/当前体力 0/10 弹窗 -> 关闭弹窗、置 free_left=0、发送 complete 推送
+        b._pay_modal_streak = 0
+        hit = "modal:获取体力 当前体力 0/10 10体力 每日限1次 灵光短剑 ×5"
+        self.assertTrue(b._handle_pay_modal_hit(hit, 5))
+        self.assertEqual(b.free_left, 0)
+        self.assertEqual(events[-1][0], "complete")
+        self.assertEqual(events[-1][2], 5)
+        self.assertEqual(len(closed), 4)
+
+    def test_prop_ten_stamina_roi_and_budget_deferral(self):
+        """10 体力/天收益最大化：同级技能按 20→30 > 10→20 > 0→3 > 3→10 排序；仅避让本周余量预算内可出战的英雄自带技能"""
+        import datetime as _dt
+        tz8 = _dt.timezone(_dt.timedelta(hours=8))
+        b = botmod.MagicKnightBot(global_strategy="weekly_perm_optimal")
+        b.active_skill_strategy = "weekly_perm_optimal"
+        b.weekly_skill_counts = {"火球": 25, "闪电": 15, "陨石": 1, "激光": 5}
+        b.deferred_innate_skills = set()
+
+        sc_25 = b.score_card("火球", 1, False, 2, 0, False)   # 20→30 (15.0/局)
+        sc_15 = b.score_card("闪电", 1, False, 2, 0, False)   # 10→20 (10.0/局)
+        sc_1 = b.score_card("陨石", 1, False, 2, 0, False)    # 0→3   (10.0/局, 快启动)
+        sc_5 = b.score_card("激光", 1, False, 2, 0, False)    # 3→10  (7.14/局)
+        self.assertGreater(sc_25, sc_15)
+        self.assertGreater(sc_15, sc_1)
+        self.assertGreater(sc_1, sc_5)
+
+        unlocked = [
+            {"hcid": 8, "hid": 8, "level": 5},   # 当前：毒液 (20/30, 差 10)
+            {"hcid": 2, "hid": 2, "level": 5},   # 已开打：月光斩 (15/30, 差 15)
+            {"hcid": 3, "hid": 3, "level": 4},   # 未开打：飞镖 (0/30, 差 30)
+            {"hcid": 5, "hid": 5, "level": 3},   # 未开打：炸弹 (0/30, 差 30)
+            {"hcid": 7, "hid": 7, "level": 2},   # 未开打：寒冰箭 (0/30, 差 30)
+        ]
+        hero_prog = {8: (20, 30), 2: (15, 30), 3: (0, 30), 5: (0, 30), 7: (0, 30)}
+        # 周五（剩余 30 局）：扣除当前 10 局后余 20 局 -> 仅避让最接近完成的『月光斩』+ 1 个顺延候选『飞镖』，不避让炸弹/寒冰箭
+        fri_ts = _dt.datetime(2026, 12, 25, 12, 0, 0, tzinfo=tz8).timestamp()
+        b.free_left = 10
+        b._update_deferred_innate_skills(unlocked, active_hcid=8, hero_prog=hero_prog, now_ts=fri_ts)
+        self.assertEqual(b.deferred_innate_skills, {"月光斩", "飞镖"})
+
+        # 周日（剩余 10 局）：扣除当前 10 局后余 0 局 -> 不再避让任何其他英雄技能
+        sun_ts = _dt.datetime(2026, 12, 27, 12, 0, 0, tzinfo=tz8).timestamp()
+        b.free_left = 10
+        b._update_deferred_innate_skills(unlocked, active_hcid=8, hero_prog=hero_prog, now_ts=sun_ts)
+        self.assertEqual(b.deferred_innate_skills, set())
+
+    def test_prop_hero_tier_roi_and_weekend_stop_loss(self):
+        """英雄下一档收益密度（10→15 的 40/局 > 10→20 的 20/局）及周日跨档止损降权"""
+        import datetime as _dt
+        tz8 = _dt.timezone(_dt.timedelta(hours=8))
+        b = botmod.MagicKnightBot(global_strategy="weekly_perm_optimal")
+        b.active_skill_strategy = "weekly_perm_optimal"
+
+        # 1) 同为 10/30：杰克船长(hcid=4, 10→15 = 40/局) 严格优于 小王子(hcid=2, 10→20 = 20/局)
+        k_fast = b._hero_weekly_tier_roi_key(4, 10, 30)
+        k_slow = b._hero_weekly_tier_roi_key(2, 10, 30)
+        self.assertLess(k_fast, k_slow)
+
+        # 2) 周日剩余 2 局：
+        #    - 陨石 18/20 (差 2 局，可跨档) > 火球 30/30 永久 35/200 > 闪电 11/20 (差 9 局，不可跨档 -> 止损降权)
+        b._now_ts = _dt.datetime(2026, 12, 27, 18, 0, 0, tzinfo=tz8).timestamp()
+        b.free_left = 2
+        b.weekly_skill_counts = {"陨石": 18, "闪电": 11, "火球": 30}
+        b.perm_skill_counts = {"陨石": 18, "闪电": 11, "火球": 35}
+        b.deferred_innate_skills = set()
+
+        sc_reach = b.score_card("陨石", 1, False, 2, 0, False)
+        sc_perm = b.score_card("火球", 1, False, 2, 0, False)
+        sc_unreach = b.score_card("闪电", 1, False, 2, 0, False)
+        self.assertGreater(sc_reach, sc_perm)
+        self.assertGreater(sc_perm, sc_unreach)
 
 
 if __name__ == "__main__":

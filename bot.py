@@ -1549,6 +1549,88 @@ for (const kw of ['获取体力', '购买体力', '灵光短剑', '确认支付'
         except Exception:
             return None
 
+    def close_pay_modal(self):
+        """安全关闭付费/购买体力弹窗（严禁点击任何付费/购买/兑换按钮）。"""
+        if not self.page:
+            return False
+        try:
+            clicked = self.page.evaluate("""() => {
+const deny = ['购买', '支付', '充值', '兑换', '鱼翅', '短剑', '确认', '确定', '立即'];
+const modals = document.querySelectorAll('[class*="StaminaPurchaseModal"], [class*="CoinExchangeModal"], [class*="PayModal"], [class*="RechargeModal"]');
+for (const m of modals) {
+  const st = getComputedStyle(m);
+  if (st.display === 'none' || st.visibility === 'hidden') continue;
+  const closeBtns = m.querySelectorAll('button, [role="button"], [class*="close"], [class*="Close"], [aria-label*="close"], [aria-label*="关闭"]');
+  for (const b of closeBtns) {
+    const r = b.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const txt = (b.innerText || b.getAttribute('aria-label') || '').trim();
+    if (txt && deny.some(w => txt.includes(w))) continue;
+    const cls = String(b.className || '');
+    if (/close/i.test(cls) || txt === '×' || txt === 'X' || txt === 'x' || txt === '关闭' || txt === '取消') {
+      b.click();
+      return true;
+    }
+  }
+}
+return false;
+}""")
+            if clicked:
+                time.sleep(0.4)
+                return True
+        except Exception:
+            pass
+        try:
+            self.page.keyboard.press("Escape")
+            time.sleep(0.4)
+            return True
+        except Exception:
+            return False
+
+    def _is_stamina_pay_modal(self, pay_hit):
+        s = str(pay_hit or "")
+        return any(k in s for k in ("当前体力 0/", "获取体力", "购买体力", "灵光短剑"))
+
+    def _handle_pay_modal_hit(self, pay_hit, idx):
+        """处理付费/购买体力弹窗：先截图并安全关闭弹窗；
+        若属于体力耗尽（获取体力/0/10）则按正常『体力耗尽』结束并发送完成推送；
+        否则关闭后继续当前流程（连续命中 >= 3 次则安全停机防止死循环）。
+        返回 True 表示应结束主循环，False 表示继续。
+        """
+        self.sh("pay_modal_blocked")
+        closed = self.close_pay_modal()
+        if self._is_stamina_pay_modal(pay_hit):
+            self.free_left = 0
+            msg = "检测到购买体力窗口（体力已耗尽），已安全关闭弹窗并正常结束挂机"
+            log_summary("%s（%s）" % (msg, pay_hit))
+            self._notify_md(
+                "魔法骑士 · 体力耗尽",
+                "✅ 魔法骑士 · 体力耗尽",
+                f"本轮完成 **{idx}** 局，每日体力已用完，已关闭购买体力窗口并结束挂机。",
+                round_idx=idx,
+                event="complete",
+                short=f"体力耗尽，本轮完成 {idx} 局",
+            )
+            return True
+        streak = int(getattr(self, "_pay_modal_streak", 0) or 0) + 1
+        self._pay_modal_streak = streak
+        if streak >= 3:
+            msg = "连续 %d 次弹出付费/充值窗口，已安全关闭并结束本轮挂机" % streak
+            log_summary("%s（%s）" % (msg, pay_hit))
+            self._notify_md(
+                "魔法骑士 · 挂机异常停止",
+                "⚠️ 魔法骑士 · 挂机异常停止",
+                msg,
+                round_idx=idx,
+                error_text=str(pay_hit),
+                event="error",
+                short="反复弹出付费窗口，已停止",
+            )
+            return True
+        log_summary("检测到付费/充值窗口（%s），%s，继续当前流程（第 %d 次）" % (
+            pay_hit, "已安全关闭" if closed else "已尝试关闭", streak))
+        return False
+
     def wait_fight(self, timeout=30):
         self._last_refresh_hint = False
         self._last_pay_modal = None
@@ -2423,9 +2505,10 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
                     break
                 pay_hit = self.detect_pay_modal()
                 if pay_hit:
-                    log_summary("检测到付费/购买体力窗口（%s），执行不碰付费兜底策略，自动退出挂机" % pay_hit)
-                    self.sh("pay_modal_blocked")
-                    break
+                    if self._handle_pay_modal_hit(pay_hit, idx):
+                        break
+                    time.sleep(2)
+                    continue
                 self.dismiss_notice()      # 公告浮层会盖住「开始游戏」，开下一把前先清掉
                 rolled_over = self._check_week_rollover()
                 if rolled_over or (
@@ -2444,7 +2527,17 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
                 if res == "ok":
                     fail = 0
                 elif isinstance(res, tuple) and res[0] == "cost":
-                    log_summary("每日体力已用完（按钮提示需付费/兑换），自动结束挂机")
+                    self.free_left = 0
+                    msg = "每日体力已用完（按钮提示需付费/兑换），自动结束挂机"
+                    log_summary(msg)
+                    self._notify_md(
+                        "魔法骑士 · 体力耗尽",
+                        "✅ 魔法骑士 · 体力耗尽",
+                        f"本轮完成 **{idx}** 局，{msg}",
+                        round_idx=idx,
+                        event="complete",
+                        short=f"体力耗尽，本轮完成 {idx} 局",
+                    )
                     break
                 else:
                     # 按钮未找到：公告浮层 / 战斗中接管 / 界面异常恢复 / 次数耗尽
@@ -2479,9 +2572,10 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
                 if not self.wait_fight(35):
                     pay_hit = getattr(self, "_last_pay_modal", None) or self.detect_pay_modal()
                     if pay_hit:
-                        log_summary("检测到付费/购买体力窗口（%s），执行不碰付费兜底策略，自动退出挂机" % pay_hit)
-                        self.sh("pay_modal_blocked")
-                        break
+                        if self._handle_pay_modal_hit(pay_hit, idx):
+                            break
+                        time.sleep(2)
+                        continue
                     no_fight_fail += 1
                     need_refresh = bool(getattr(self, "_last_refresh_hint", False))
                     if need_refresh:

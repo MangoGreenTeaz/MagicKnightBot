@@ -6,32 +6,35 @@
 >   1. 卡在第几步；
 >   2. 执行的命令与关键报错原文；
 >   3. 需要用户介入的操作建议。
-> - **安全要求**：本包内置 `.env`（含 Server酱密钥与 Web 控制台账号密码）。部署时执行 `chmod 600 .env`，**严禁在输出、日志或回复中回显 `.env` 中的密码或 `SERVERCHAN_SENDKEY` 明文**。
+> - **安全要求**：若从 GitHub 克隆部署，仓库本身不包含 `.env`；请按 `.env.example` 创建 `.env` 并执行 `chmod 600 .env`，**严禁在输出、日志或回复中回显 `.env` 中的密码或推送密钥明文**。
 
 ---
 
 ## 目标架构
 - 入口：`python3 server_cli.py --web --host 0.0.0.0 --port 8765`
 - 鉴权：HTTP Basic Auth（自动从 `.env` 读取 `MK_WEB_USER` / `MK_WEB_PASS`）
-- 通知：Server酱微信推送（自动从 `.env` 读取 `SERVERCHAN_SENDKEY`，内置标准库 `urllib` 兜底，无须强制安装第三方 pip 包）
-- 登录态：本包**不包含** `chrome_profile/`，部署后由用户在网页右上角点击「扫码登录 / 切换账号」直接通过浏览器端口完成扫码授权
+- 通知：支持 Server酱（微信）/ Qmsg酱（QQ）/ PushPlus（中国移动 `cmcc` 新消息 ClawBot、微信 `clawbot`、微信公众号 `wechat`），内置标准库 `urllib` 兜底，无须强制安装第三方 pip 包
+- 登录态：不包含 `chrome_profile/`，部署后由用户在网页右上角点击「扫码登录 / 切换账号」直接通过浏览器端口完成扫码授权
 - 7×24 运行：通过 `systemd` 常驻 Web 服务，用户在网页中勾选「静默后台挂机」+「定时自动挂机」并点击「开始挂机」后，每小时 `:05` 自动查询服务端剩余体力并开局
 
 ---
 
 ## Step 1：确认目录、Python 版本与 `.env` 权限
 
-1. 将压缩包内容放到目标目录（推荐 `/opt/douyu-magic-knight`；如当前用户无 `/opt` 写权限，可使用 `~/douyu-magic-knight` 并同步修改 Step 4 的 `WorkingDirectory` 和 `ExecStart`）：
+1. 将项目克隆或解压到目标目录（推荐 `/opt/MagicKnightBot` 或 `/opt/douyu-magic-knight`；如无 `/opt` 写权限，可使用 `~/MagicKnightBot` 并同步修改 Step 4 的 `WorkingDirectory` 和 `ExecStart`）：
    ```bash
+   # GitHub 全新部署示例：
+   # git clone https://github.com/MangoGreenTeaz/MagicKnightBot.git /opt/MagicKnightBot
+   # cd /opt/MagicKnightBot
    pwd
    ls -la
    ```
    确认包含以下关键文件与目录：
    - `server_cli.py`, `web_server.py`, `desktop_app.py`, `bot.py`, `injected_js.py`, `qr_login.py`, `cdp_browser.py`, `storage.py`, `strategy.py`, `notifier.py`
    - `web/` (`index.html`, `styles.css`, `app.js`)
-   - `game_data/` (`logo.png`, `icons/`, 技能/英雄数据)
+   - `game_data/` (`logo.png`, `icon.ico`, `icons/`, 技能/英雄数据)
    - `linux/` (`magicknightbot-web.service`, `install_linux.sh`, `update.sh`)
-   - `.env`
+   - `.env.example`（若尚无 `.env`，执行 `cp .env.example .env` 并写入 `MK_WEB_USER` / `MK_WEB_PASS`）
 
 2. 检查 Python 3 版本（要求 **3.9+**）：
    ```bash
@@ -42,9 +45,9 @@
 3. 收紧 `.env` 文件权限（不要打印内容，仅校验变量键名存在）：
    ```bash
    chmod 600 .env
-   python3 -c "import os; from pathlib import Path; ks=[l.split('=',1)[0].strip() for l in Path('.env').read_text(encoding='utf-8').splitlines() if '=' in l and not l.strip().startswith('#')]; print('ENV_KEYS:', ks)"
+   python3 -c "from pathlib import Path; ks=[l.split('=',1)[0].strip() for l in Path('.env').read_text(encoding='utf-8').splitlines() if '=' in l and not l.strip().startswith('#')]; print('ENV_KEYS:', ks)"
    ```
-   确认输出包含 `SERVERCHAN_SENDKEY`、`MK_WEB_USER`、`MK_WEB_PASS`。若缺失任意键，请停止并提示用户补齐。
+   确认输出包含 `MK_WEB_USER`、`MK_WEB_PASS`（推送密钥可选，也可部署后在网页设置中填写）。若缺失 Web 账号密码，请停止并提示用户补齐。
 
 ---
 
@@ -152,6 +155,36 @@ curl -s --max-time 5 https://ifconfig.me || echo "<服务器公网IP>"
    - 打开 **设置 → 运行与系统**：勾选 **「静默后台挂机」** 与 **「定时自动挂机」**（每小时 `:05` 自动检查体力并开局）；
    - 打开 **设置 → 推送通知**：确认已启用微信推送（密钥已从 `.env` 自动加载，无需重复填写；建议不要频繁点测试以免消耗每日 5 条免费额度）；
    - 返回主页，点击 **「开始挂机」**，即可开始 7×24 小时自动运行并在网页实时查看日志、HUD 与战报收益。
+
+---
+
+## 可选：HTTPS 反向代理（公网访问推荐）
+
+公网直接暴露 HTTP Basic Auth 存在明文传输风险，若有域名可配合 Caddy 自动签发 HTTPS 证书，并将服务改为仅监听 `127.0.0.1:8765`：
+
+```caddyfile
+bot.example.com {
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+或使用 Nginx：
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name bot.example.com;
+    ssl_certificate     /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
 
 ---
 
