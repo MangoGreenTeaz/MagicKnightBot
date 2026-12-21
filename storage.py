@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import threading
+import time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 IS_FROZEN = getattr(sys, "frozen", False)
@@ -43,6 +44,34 @@ def _cfg_attr(name, default):
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 STATS_FILE = os.path.join(DATA_DIR, "daily_stats.json")
 AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
+APP_VERSION = "v0.0.2"
+
+
+def cleanup_old_logs(log_dir=None, keep_days=14):
+    """清理过期的运行日志与调试截图（严格保留 stats_archive_*.jsonl 历史战报归档）。"""
+    target = log_dir or _cfg_attr("LOGDIR", LOGDIR)
+    if not target or not os.path.isdir(target):
+        return 0
+    cutoff = time.time() - max(1, float(keep_days)) * 86400.0
+    removed = 0
+    try:
+        for fn in os.listdir(target):
+            if fn.startswith("stats_archive_") and fn.endswith(".jsonl"):
+                continue
+            if not fn.lower().endswith((".log", ".jsonl", ".png")):
+                continue
+            fp = os.path.join(target, fn)
+            if not os.path.isfile(fp):
+                continue
+            try:
+                if os.path.getmtime(fp) < cutoff:
+                    os.remove(fp)
+                    removed += 1
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return removed
 
 DEFAULT_RID = 84452
 DEFAULT_GLOBAL_STRATEGY = "default"

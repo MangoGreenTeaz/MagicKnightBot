@@ -5,6 +5,8 @@ from PyInstaller.utils.hooks import collect_data_files
 datas = [("game_data/icon.ico", "game_data"), ("game_data/logo.png", "game_data"), ("game_data/icons", "game_data/icons"), ("web", "web")] + collect_data_files("webview")
 hiddenimports = [
     "cdp_browser",
+    "injected_js",
+    "qr_login",
     "notifier",
     "webview", "webview.platforms", "webview.platforms.winforms", "webview.platforms.edgechromium",
     "clr_loader", "clr_loader.ffi", "clr_loader.netfx", "clr_loader.coreclr", "clr_loader.util",
@@ -12,7 +14,7 @@ hiddenimports = [
 ]
 
 a = Analysis(
-    ["knight_gui.py"],
+    ["desktop_app.py"],
     pathex=["."],
     binaries=[],
     datas=datas,

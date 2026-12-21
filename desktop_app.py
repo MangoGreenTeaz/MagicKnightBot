@@ -2,7 +2,7 @@
 """魔法骑士 · 挂机助手（pywebview Edge WebView2 桌面端）
 
 用法：
-    python knight_gui.py          或双击「启动桌面助手.bat」
+    python desktop_app.py
 """
 import base64
 import collections
@@ -264,6 +264,7 @@ class AppController:
         return cnt, warn
 
     def start_background_tasks(self):
+        threading.Thread(target=lambda: botmod.cleanup_old_logs(keep_days=14), daemon=True).start()
         threading.Thread(target=self._pump_loop, daemon=True).start()
         if botmod.has_login():
             threading.Timer(
@@ -903,6 +904,7 @@ class BridgeAPI:
     def get_init_state(self):
         cnt, warn = self._ctrl.get_stamp_info()
         return {
+            "version": botmod.APP_VERSION,
             "config": self._ctrl.get_config_dict(),
             "account": self._ctrl.get_account_dict(),
             "stamp_count": cnt,
@@ -1077,6 +1079,23 @@ class BridgeAPI:
         dates = botmod.get_available_stats_dates() or [botmod._today_str()]
         target = date_str if (date_str and date_str in dates) else dates[0]
         return {"dates": dates, "date": target, "stats": botmod.get_account_stats_by_date(target)}
+
+    def get_timeout_screenshot(self):
+        fp = os.path.join(botmod.LOGDIR, "open_panel_timeout.png")
+        if not os.path.isfile(fp):
+            return {"ok": True, "exists": False, "image_uri": "", "updated_at": "", "size_bytes": 0}
+        try:
+            st = os.stat(fp)
+            ts_str = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            return {
+                "ok": True,
+                "exists": True,
+                "image_uri": _file_to_data_uri(fp),
+                "updated_at": ts_str,
+                "size_bytes": int(st.st_size),
+            }
+        except Exception as e:
+            return {"ok": False, "exists": False, "message": str(e)}
 
     def open_data_dir(self):
         try:

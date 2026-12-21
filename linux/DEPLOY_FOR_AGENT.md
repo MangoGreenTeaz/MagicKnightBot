@@ -27,10 +27,10 @@
    ls -la
    ```
    确认包含以下关键文件与目录：
-   - `server_cli.py`, `web_server.py`, `knight_gui.py`, `bot.py`, `cdp_browser.py`, `storage.py`, `strategy.py`, `notifier.py`
+   - `server_cli.py`, `web_server.py`, `desktop_app.py`, `bot.py`, `injected_js.py`, `qr_login.py`, `cdp_browser.py`, `storage.py`, `strategy.py`, `notifier.py`
    - `web/` (`index.html`, `styles.css`, `app.js`)
    - `game_data/` (`logo.png`, `icons/`, 技能/英雄数据)
-   - `linux/` (`magic-knight-web.service`, `install_linux.sh`)
+   - `linux/` (`magicknightbot-web.service`, `install_linux.sh`, `update.sh`)
    - `.env`
 
 2. 检查 Python 3 版本（要求 **3.9+**）：
@@ -69,7 +69,7 @@ command -v chromium || command -v chromium-browser || command -v google-chrome
 ## Step 3：语法检查与基础状态校验
 
 ```bash
-python3 -m py_compile cdp_browser.py bot.py storage.py strategy.py notifier.py knight_gui.py web_server.py server_cli.py
+python3 -m py_compile cdp_browser.py injected_js.py qr_login.py bot.py storage.py strategy.py notifier.py desktop_app.py web_server.py server_cli.py
 python3 server_cli.py --status
 ```
 - 期望：`py_compile` 无报错；`--status` 正常打印账号/战绩状态（因未带 `chrome_profile/`，显示未登录是正常现象）。
@@ -87,13 +87,13 @@ python3 server_cli.py --status
 
 2. 优先使用 `systemd` 部署（假设目录为 `/opt/douyu-magic-knight`）：
    ```bash
-   sudo cp linux/magic-knight-web.service /etc/systemd/system/magic-knight-web.service
+   sudo cp linux/magicknightbot-web.service /etc/systemd/system/magicknightbot-web.service
    # 如果实际安装目录不是 /opt/douyu-magic-knight，先用 sed 替换路径：
    # APP_DIR="$(pwd)"
-   # sudo sed -i "s|/opt/douyu-magic-knight|${APP_DIR}|g" /etc/systemd/system/magic-knight-web.service
+   # sudo sed -i "s|/opt/douyu-magic-knight|${APP_DIR}|g" /etc/systemd/system/magicknightbot-web.service
    sudo systemctl daemon-reload
-   sudo systemctl enable --now magic-knight-web
-   sudo systemctl status magic-knight-web --no-pager -l
+   sudo systemctl enable --now magicknightbot-web
+   sudo systemctl status magicknightbot-web --no-pager -l
    ```
    确认状态为 `active (running)`。
 
@@ -156,7 +156,7 @@ curl -s --max-time 5 https://ifconfig.me || echo "<服务器公网IP>"
 ---
 
 ## 常见故障排查速查
-- 查看 Web 服务实时日志：`sudo journalctl -u magic-knight-web -n 100 --no-pager`（或 `tail -n 100 logs/web_server.log`）
-- 重启服务：`sudo systemctl restart magic-knight-web`
-- 停止服务：`sudo systemctl stop magic-knight-web`
-- 更换端口：修改 `magic-knight-web.service` 中的 `--port 8765`，执行 `sudo systemctl daemon-reload && sudo systemctl restart magic-knight-web` 并放行新端口
+- 查看 Web 服务实时日志：`sudo journalctl -u magicknightbot-web -n 100 --no-pager`（或 `tail -n 100 logs/web_server.log`）
+- 重启服务：`sudo systemctl restart magicknightbot-web`
+- 停止服务：`sudo systemctl stop magicknightbot-web`
+- 更换端口：修改 `magicknightbot-web.service` 中的 `--port 8765`，执行 `sudo systemctl daemon-reload && sudo systemctl restart magicknightbot-web` 并放行新端口

@@ -10,6 +10,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -208,7 +210,24 @@ def markdown_to_plain(md_text, max_len=1800):
     return text
 
 
+_QMSG_LOCK = threading.Lock()
+_QMSG_LAST_SEND_TS = 0.0
+_QMSG_MIN_INTERVAL_SEC = 3.1
+
+
+def _qmsg_throttle_wait():
+    """Qmsg v3.0 限制同一 Key 每 3 秒最多 1 次，串行等待避免连续报错丢通知。"""
+    global _QMSG_LAST_SEND_TS
+    with _QMSG_LOCK:
+        now = time.monotonic()
+        wait_s = _QMSG_MIN_INTERVAL_SEC - (now - _QMSG_LAST_SEND_TS)
+        if _QMSG_LAST_SEND_TS > 0 and wait_s > 0:
+            time.sleep(wait_s)
+        _QMSG_LAST_SEND_TS = time.monotonic()
+
+
 def _send_qmsg(key, msg, group="", timeout=10):
+    _qmsg_throttle_wait()
     url = f"https://qmsg.zendee.cn/v3/send/{urllib.parse.quote(str(key).strip(), safe='')}"
     form = {"msg": str(msg)[:1800]}
     grp = str(group or "").strip()

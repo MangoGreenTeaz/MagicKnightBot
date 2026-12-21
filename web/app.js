@@ -497,6 +497,17 @@ const _handleTestPush = async () => {
 };
 $("btn-test-notify-sc").onclick = _handleTestPush;
 $("btn-test-notify-qmsg").onclick = _handleTestPush;
+$("btn-shot-x").onclick = () => $("shot-backdrop").classList.add("hidden");
+$("btn-shot-close").onclick = () => $("shot-backdrop").classList.add("hidden");
+$("btn-view-timeout-shot").onclick = async () => {
+  const res = await api()?.get_timeout_screenshot();
+  if (!res || !res.ok) { showToast((res && res.message) || "读取诊断截图失败"); return; }
+  if (!res.exists || !res.image_uri) { showToast("暂无超时诊断截图（logs/open_panel_timeout.png）"); return; }
+  $("shot-img").src = res.image_uri;
+  const kb = Math.max(1, Math.round((Number(res.size_bytes) || 0) / 1024));
+  $("shot-meta").textContent = `${res.updated_at || ""} · ${kb} KB`;
+  $("shot-backdrop").classList.remove("hidden");
+};
 $("detail-level-filter").onchange = renderDetailLogsFull; $("detail-search-input").oninput = renderDetailLogsFull;
 $("btn-clear-search").onclick = () => { $("detail-search-input").value = ""; renderDetailLogsFull(); }; $("btn-clear-detail-logs").onclick = async () => { state.debugLogs = []; renderDetailLogsFull();
 await api()?.clear_debug_logs(); showToast("已清空详细调试日志"); }; $("btn-copy-detail-logs").onclick = () => { const txt = state.debugLogs.filter(detailMatches).map((e) => e.text).join("\n"); copyText(txt, "已复制当前筛选的调试日志"); };
@@ -508,8 +519,8 @@ $("btn-hist-next").onclick = async () => { const idx = state.hist.dates.indexOf(
 document.querySelectorAll("#hist-source-tabs .seg-opt").forEach((b) => { b.onclick = () => { state.hist.source = b.dataset.src; document.querySelectorAll("#hist-source-tabs .seg-opt").forEach((x) => {
 x.classList.toggle("active", x === b); }); renderHistoryContent(); }; }); document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") { e.preventDefault();
 openSettings("logs"); } else if (e.key === "Escape") { if (_openCs) { closeCustomSelects(); } else if (!$("dialog-backdrop").classList.contains("hidden")) { $("btn-dialog-cancel").click(); } else if (!$("settings-backdrop").classList.contains("hidden")) {
-closeSettings(); } else if (!$("history-backdrop").classList.contains("hidden")) { $("history-backdrop").classList.add("hidden"); } else if (!$("qr-backdrop").classList.contains("hidden")) { $("btn-qr-cancel").click(); } } }); } async function init() { bindEvents(); const a = api(); if (!a) return;
-const initData = await a.get_init_state(); if (!initData) return; state.config = initData.config || {}; state.account = initData.account || state.account; state.stamp.count = initData.stamp_count;
+closeSettings(); } else if (!$("history-backdrop").classList.contains("hidden")) { $("history-backdrop").classList.add("hidden"); } else if (!$("shot-backdrop").classList.contains("hidden")) { $("shot-backdrop").classList.add("hidden"); } else if (!$("qr-backdrop").classList.contains("hidden")) { $("btn-qr-cancel").click(); } } }); } async function init() { bindEvents(); const a = api(); if (!a) return;
+const initData = await a.get_init_state(); if (!initData) return; if (initData.version && $("app-version")) $("app-version").textContent = initData.version; state.config = initData.config || {}; state.account = initData.account || state.account; state.stamp.count = initData.stamp_count;
 state.stamp.warn = Boolean(initData.stamp_warn); state.stats = initData.stats || state.stats; state.icons = initData.icons || state.icons; state.dataDir = initData.data_dir || "";
 state.summaryLogs = initData.summary_logs || []; state.debugLogs = initData.debug_logs || []; renderHeader(); renderConsole(); renderRewards(); renderSummaryLogsFull(); }
 if (window.pywebview && window.pywebview.api) {

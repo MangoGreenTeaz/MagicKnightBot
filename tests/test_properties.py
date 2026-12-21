@@ -519,7 +519,7 @@ class TestPropertiesAndInvariants(unittest.TestCase):
     def test_prop_stamp_limit_claim_control_and_retry(self):
         import datetime as _dt
         import tkinter as _tk
-        import knight_gui
+        import desktop_app
 
         # 1) 未开启控领：原样透传
         b_off = botmod.MagicKnightBot(stamp_limit_enabled=False, stamp_limit_threshold=2000)
@@ -593,7 +593,7 @@ class TestPropertiesAndInvariants(unittest.TestCase):
                 botmod._SUMMARY_SINKS.remove(summary_events.append)
 
         # 4) 验证 AppController 日志记录与 __CLEAR_STAMP_WARN__ 告警清理逻辑
-        ctrl = knight_gui.AppController()
+        ctrl = desktop_app.AppController()
         try:
             ctrl._append_log_local("[12:00:00] 正常日志保留", "sys", summary=True, debug=False)
             ctrl._append_log_local("[12:00:01] [印章控领] ⚠️ 连续 4 次查询陪伴印章余额失败", "warn", summary=True, debug=False)
@@ -702,14 +702,14 @@ class TestPropertiesAndInvariants(unittest.TestCase):
     def test_prop_hourly_auto_schedule(self):
         """验证每小时 05 分定时自动挂机检查：优先查询服务端剩余体力，失败时回退本地上限 10 局，且同小时不重复触发"""
         import datetime as _dt
-        import knight_gui
+        import desktop_app
 
         orig_get_sched = botmod.get_saved_auto_schedule_enabled
         orig_has_login = botmod.has_login
         orig_stats = botmod.get_current_account_stats
         orig_free = botmod.query_free_left_http
         orig_chrome = botmod.CHROME
-        ctrl = knight_gui.AppController()
+        ctrl = desktop_app.AppController()
         started = []
         ctrl.start_bot = lambda mode, cnt: (started.append((mode, cnt)) or {"ok": True})
         try:
@@ -758,7 +758,7 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         """反例 #1 属性测试：并发配置读写零损坏、损坏文件自动备份、NaN/Inf 不污染配置"""
         import threading
         import storage
-        import knight_gui
+        import desktop_app
         with tempfile.TemporaryDirectory() as td:
             orig = (botmod.DATA_DIR, botmod.CONFIG_FILE, storage.DATA_DIR, storage.CONFIG_FILE)
             botmod.DATA_DIR = storage.DATA_DIR = td
@@ -790,9 +790,9 @@ class TestPropertiesAndInvariants(unittest.TestCase):
                 self.assertTrue(os.path.isfile(storage.CONFIG_FILE + ".corrupt.bak"))
 
                 # BridgeAPI.save_config 拒绝 NaN / Inf
-                ctrl = knight_gui.AppController()
+                ctrl = desktop_app.AppController()
                 try:
-                    api = knight_gui.BridgeAPI(ctrl)
+                    api = desktop_app.BridgeAPI(ctrl)
                     api.save_config({
                         "gap_min": float("nan"), "gap_max": float("inf"),
                         "play_min": -5, "play_max": "bad",
@@ -890,10 +890,10 @@ class TestPropertiesAndInvariants(unittest.TestCase):
     def test_prop_bridge_api_introspection_safety_and_dates_order(self):
         """历史 Bug 属性测试：BridgeAPI 无公开对象引用防递归自省 + 战报日期严格倒序"""
         import storage
-        import knight_gui
-        ctrl = knight_gui.AppController()
+        import desktop_app
+        ctrl = desktop_app.AppController()
         try:
-            api = knight_gui.BridgeAPI(ctrl)
+            api = desktop_app.BridgeAPI(ctrl)
             for attr, val in api.__dict__.items():
                 self.assertTrue(attr.startswith("_"), f"BridgeAPI public attr {attr} breaks pywebview introspection")
         finally:
@@ -1089,8 +1089,8 @@ class TestPropertiesAndInvariants(unittest.TestCase):
             botmod.CHROME = orig_chrome
 
         # AppController 在 web_mode=True 时走 QR 模式，且支持查询与取消
-        import knight_gui
-        ctrl = knight_gui.AppController()
+        import desktop_app
+        ctrl = desktop_app.AppController()
         ctrl.web_mode = True
         try:
             fake_sess = botmod.WebQRLoginSession()
@@ -1235,6 +1235,115 @@ class TestPropertiesAndInvariants(unittest.TestCase):
             httpd._mk_ctrl.shutdown()
             httpd.shutdown()
             httpd.server_close()
+
+    def test_prop_web_rate_limit_cdp_pipe_close_and_qmsg_throttle(self):
+        """验证 Web Basic Auth 连续失败 5 次触发 429 锁定、CDPContext.close() 关闭 pipes、Qmsg 3s 节流等待"""
+        import base64, io, threading, time, urllib.error, urllib.request
+        import cdp_browser, notifier, web_server
+
+        # 1) Web 防爆破：连续 5 次错密码 -> 第 6 次即使带正确密码也返回 429 + Retry-After
+        httpd = web_server.create_server(host="127.0.0.1", port=0, user="admin", password="ok!")
+        port = httpd.server_address[1]
+        bad_hdr = {"Authorization": "Basic " + base64.b64encode(b"admin:bad").decode("ascii")}
+        good_hdr = {"Authorization": "Basic " + base64.b64encode(b"admin:ok!").decode("ascii")}
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            for _ in range(5):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/", headers=bad_hdr), timeout=5)
+                self.assertEqual(cm.exception.code, 401)
+                cm.exception.close()
+            with self.assertRaises(urllib.error.HTTPError) as cm_lock:
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/", headers=good_hdr), timeout=5)
+            self.assertEqual(cm_lock.exception.code, 429)
+            self.assertTrue(int(cm_lock.exception.headers.get("Retry-After", "0")) >= 1)
+            cm_lock.exception.close()
+        finally:
+            httpd._mk_ctrl.shutdown()
+            httpd.shutdown()
+            httpd.server_close()
+
+        # 2) CDPContext.close() 必须关闭 subprocess stdin/stdout/stderr 管道
+        class _FakeProc:
+            def __init__(self):
+                self.stdin = io.BytesIO()
+                self.stdout = io.BytesIO()
+                self.stderr = io.BytesIO()
+            def poll(self): return 0
+            def wait(self, timeout=None): return 0
+        ctx = object.__new__(cdp_browser.CDPContext)
+        ctx.pages = []
+        fp = _FakeProc()
+        ctx._proc = fp
+        ctx.close()
+        self.assertTrue(fp.stdin.closed)
+        self.assertTrue(fp.stdout.closed)
+        self.assertTrue(fp.stderr.closed)
+        self.assertIsNone(ctx._proc)
+
+        # 3) Qmsg 3s 最小间隔节流：模拟刚发过一次，应调用 sleep(~3.1s)
+        slept = []
+        orig_sleep = notifier.time.sleep
+        orig_last = notifier._QMSG_LAST_SEND_TS
+        notifier.time.sleep = slept.append
+        try:
+            notifier._QMSG_LAST_SEND_TS = time.monotonic()
+            notifier._qmsg_throttle_wait()
+            self.assertTrue(len(slept) == 1 and slept[0] > 2.5)
+        finally:
+            notifier.time.sleep = orig_sleep
+            notifier._QMSG_LAST_SEND_TS = orig_last
+
+    def test_prop_log_rotation_and_app_version_single_source(self):
+        """日志轮转清理过期 .log/.png 但永不删除 stats_archive_*.jsonl；APP_VERSION 单一来源下发"""
+        import os, tempfile, time
+        import desktop_app, storage
+
+        with tempfile.TemporaryDirectory() as td:
+            old_ts = time.time() - 20 * 86400
+            new_ts = time.time() - 2 * 86400
+            for fn, ts in (
+                ("old_run.log", old_ts),
+                ("old_timeout.png", old_ts),
+                ("old_debug.jsonl", old_ts),
+                ("stats_archive_2026-01.jsonl", old_ts),
+                ("recent.log", new_ts),
+            ):
+                p = os.path.join(td, fn)
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("x")
+                os.utime(p, (ts, ts))
+            removed = storage.cleanup_old_logs(log_dir=td, keep_days=14)
+            self.assertEqual(removed, 3)
+            self.assertFalse(os.path.exists(os.path.join(td, "old_run.log")))
+            self.assertFalse(os.path.exists(os.path.join(td, "old_timeout.png")))
+            self.assertFalse(os.path.exists(os.path.join(td, "old_debug.jsonl")))
+            self.assertTrue(os.path.exists(os.path.join(td, "stats_archive_2026-01.jsonl")))
+            self.assertTrue(os.path.exists(os.path.join(td, "recent.log")))
+
+        ctrl = desktop_app.AppController()
+        try:
+            api = desktop_app.BridgeAPI(ctrl)
+            self.assertEqual(api.get_init_state()["version"], storage.APP_VERSION)
+            # 确认拆分后的模块 re-export 完整可用
+            for sym in ("MOVE_BOT_JS", "GOD_MODE_JS", "LIMIT_DAMAGE_JS", "CLICK_START_JS", "WebQRLoginSession"):
+                self.assertTrue(hasattr(botmod, sym), sym)
+            # 确认超时诊断截图接口（无文件 / 有文件）
+            orig_logdir = botmod.LOGDIR
+            with tempfile.TemporaryDirectory() as ltd:
+                botmod.LOGDIR = ltd
+                try:
+                    self.assertFalse(api.get_timeout_screenshot()["exists"])
+                    with open(os.path.join(ltd, "open_panel_timeout.png"), "wb") as f:
+                        f.write(b"\x89PNG\r\n\x1a\n")
+                    r = api.get_timeout_screenshot()
+                    self.assertTrue(r["ok"] and r["exists"])
+                    self.assertTrue(r["image_uri"].startswith("data:image/png;base64,"))
+                finally:
+                    botmod.LOGDIR = orig_logdir
+        finally:
+            ctrl.shutdown()
 
 
 if __name__ == "__main__":

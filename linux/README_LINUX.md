@@ -36,7 +36,7 @@ python3 server_cli.py --claim daily
 
 ## 4. systemd 常驻后台
 ```bash
-sudo cp linux/magic-knight.service /etc/systemd/system/
+sudo cp linux/magicknightbot.service /etc/systemd/system/
 # 按实际目录修改 WorkingDirectory 与 ExecStart 后启用：
 sudo systemctl daemon-reload
 sudo systemctl enable --now magic-knight

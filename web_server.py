@@ -9,6 +9,7 @@ import mimetypes
 import os
 import sys
 import threading
+import time
 import urllib.parse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -22,7 +23,7 @@ _ALLOWED_API = frozenset({
     "get_init_state", "start_bot", "stop_after_match", "force_stop", "skip_rest",
     "refresh_stamp_balance", "save_round_config", "save_config", "reset_default_config",
     "test_push_notification", "preview_claimable_rewards", "claim_daily_tasks",
-    "claim_achievements", "get_battle_history", "trigger_douyu_login", "get_qr_login_state",
+    "claim_achievements", "get_battle_history", "get_timeout_screenshot", "trigger_douyu_login", "get_qr_login_state",
     "refresh_qr_login", "cancel_qr_login", "logout_account",
     "open_data_dir", "export_debug_logs", "clear_summary_logs", "clear_debug_logs",
     "copy_to_clipboard",
@@ -52,7 +53,7 @@ def _check_basic_auth(header_val, expected_user, expected_pass):
 
 
 def create_server(host="0.0.0.0", port=8765, user=None, password=None, allow_no_auth=False):
-    import knight_gui
+    import desktop_app
 
     auth_user, auth_pass = load_web_auth(user, password)
     is_loopback = host in ("127.0.0.1", "localhost", "::1")
@@ -61,9 +62,17 @@ def create_server(host="0.0.0.0", port=8765, user=None, password=None, allow_no_
             "公网/非本机绑定 (%s) 必须配置账号密码（MK_WEB_USER / MK_WEB_PASS 或 --web-user / --web-pass）" % host
         )
 
-    ctrl = knight_gui.AppController()
+    # 轻量 IP 登录失败限流：60 秒内失败满 5 次，锁定 300 秒返回 429
+    _auth_lock = threading.Lock()
+    _auth_fails = {}       # ip -> deque of monotonic timestamps
+    _auth_locked_until = {}  # ip -> monotonic deadline
+    _AUTH_MAX_FAILS = 5
+    _AUTH_WINDOW_SEC = 60.0
+    _AUTH_LOCK_SEC = 300.0
+
+    ctrl = desktop_app.AppController()
     ctrl.web_mode = True
-    api = knight_gui.BridgeAPI(ctrl)
+    api = desktop_app.BridgeAPI(ctrl)
 
     ev_lock = threading.Lock()
     ev_seq = [0]
@@ -82,10 +91,41 @@ def create_server(host="0.0.0.0", port=8765, user=None, password=None, allow_no_
             pass
 
         def _require_auth(self):
-            if _check_basic_auth(self.headers.get("Authorization", ""), auth_user, auth_pass):
+            if not auth_user and not auth_pass:
                 return True
+            ip = (self.client_address[0] if self.client_address else "") or "unknown"
+            now = time.monotonic()
+            with _auth_lock:
+                until = _auth_locked_until.get(ip, 0.0)
+                if until > now:
+                    retry = max(1, int(until - now))
+                    self.send_response(429)
+                    self.send_header("Retry-After", str(retry))
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    body = f"429 Too Many Requests (retry after {retry}s)".encode("utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return False
+                if until:
+                    _auth_locked_until.pop(ip, None)
+            if _check_basic_auth(self.headers.get("Authorization", ""), auth_user, auth_pass):
+                with _auth_lock:
+                    _auth_fails.pop(ip, None)
+                    _auth_locked_until.pop(ip, None)
+                return True
+            with _auth_lock:
+                dq = _auth_fails.setdefault(ip, collections.deque())
+                while dq and now - dq[0] > _AUTH_WINDOW_SEC:
+                    dq.popleft()
+                dq.append(now)
+                if len(dq) >= _AUTH_MAX_FAILS:
+                    _auth_locked_until[ip] = now + _AUTH_LOCK_SEC
+                    dq.clear()
+                if len(_auth_fails) > 2048:
+                    _auth_fails.clear()
             self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="MagicKnight Web UI"')
+            self.send_header("WWW-Authenticate", 'Basic realm="MagicKnightBot Web UI"')
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             body = b"401 Unauthorized"
             self.send_header("Content-Length", str(len(body)))
