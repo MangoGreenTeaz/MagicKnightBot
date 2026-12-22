@@ -1531,6 +1531,15 @@ class TestPropertiesAndInvariants(unittest.TestCase):
             self.assertTrue(hasattr(botmod, name), f"bot.py 缺少导入: {name}")
             self.assertIs(getattr(botmod, name), getattr(injected_js, name))
 
+    def test_prop_web_server_handles_sigterm_fast_shutdown(self):
+        """回归测试：web_server.serve_forever 必须接管 SIGTERM/SIGINT 并在非主线程调用 httpd.shutdown()，避免 systemd 90s 超时"""
+        import inspect
+        import web_server
+        src = inspect.getsource(web_server.serve_forever)
+        self.assertIn("SIGTERM", src)
+        self.assertIn("httpd.shutdown", src)
+        self.assertIn("threading.Thread", src)
+
 
 if __name__ == "__main__":
     unittest.main()

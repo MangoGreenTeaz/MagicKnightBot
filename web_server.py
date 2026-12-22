@@ -7,6 +7,7 @@ import http.server
 import json
 import mimetypes
 import os
+import signal
 import sys
 import threading
 import time
@@ -229,11 +230,37 @@ def serve_forever(host="0.0.0.0", port=8765, user=None, password=None, allow_no_
     auth_u, auth_p = load_web_auth(user, password)
     auth_desc = f"Basic Auth 已启用（账号: {auth_u}）" if (auth_u and auth_p) else "无认证（仅本机）"
     print(f"[WebUI] 已启动: http://{host}:{port}  |  {auth_desc}", flush=True)
+
+    stopping = threading.Event()
+    prev_handlers = {}
+
+    def _on_stop_sig(signum, _frame):
+        if stopping.is_set():
+            return
+        stopping.set()
+        print(f"[WebUI] 收到退出信号 ({signum})，正在快速关闭服务...", flush=True)
+        # serve_forever() 必须在非主线程调用 shutdown() 才能立即唤醒返回，避免 systemd 等满 90s 超时强杀
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    if threading.current_thread() is threading.main_thread():
+        for sig_name in ("SIGINT", "SIGTERM"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None:
+                try:
+                    prev_handlers[sig] = signal.getsignal(sig)
+                    signal.signal(sig, _on_stop_sig)
+                except Exception:
+                    pass
     try:
-        httpd.serve_forever()
+        httpd.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         pass
     finally:
+        for sig, prev in prev_handlers.items():
+            try:
+                signal.signal(sig, prev)
+            except Exception:
+                pass
         try:
             httpd._mk_ctrl.shutdown()
         except Exception:
