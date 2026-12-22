@@ -1077,7 +1077,10 @@ class BridgeAPI:
                 )
                 if res.get("ok"):
                     self._ctrl._log(f"[系统] {label}测试推送已发送", "win")
-                    toast = "测试通知已发送，请查收 QQ" if is_qmsg else "测试通知已发送，请查收微信"
+                    if is_pp:
+                        toast = "测试通知已发送，请查收 5G 消息" if pc_arg.lower() == "cmcc" else "测试通知已发送，请查收微信"
+                    else:
+                        toast = "测试通知已发送，请查收 QQ" if is_qmsg else "测试通知已发送，请查收微信"
                 else:
                     reason = res.get("message") or str(res.get("response") or "请检查密钥配置")
                     self._ctrl._log(f"[系统] {label}测试推送未发送：{reason}", "warn")
