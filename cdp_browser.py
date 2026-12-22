@@ -412,6 +412,16 @@ class CDPPage:
             raise CDPTimeoutError(f"Page.goto timeout: {url}")
         return res
 
+    def reload(self, wait_until="domcontentloaded", timeout=60000, ignore_cache=False):
+        self._dom_ready.clear()
+        self._load_ready.clear()
+        params = {"ignoreCache": True} if ignore_cache else {}
+        res = self._send("Page.reload", params, timeout=max(10.0, timeout / 1000.0))
+        ev = self._load_ready if wait_until == "load" else self._dom_ready
+        if not ev.wait(timeout=max(5.0, timeout / 1000.0)):
+            raise CDPTimeoutError("Page.reload timeout")
+        return res
+
     def evaluate(self, expression, arg=None):
         expr = str(expression or "").strip()
         arg_json = json.dumps(arg, ensure_ascii=False)

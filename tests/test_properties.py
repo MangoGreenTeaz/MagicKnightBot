@@ -1540,6 +1540,22 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         self.assertIn("httpd.shutdown", src)
         self.assertIn("threading.Thread", src)
 
+    def test_prop_cdp_page_reload_supported(self):
+        """回归测试：CDPPage 必须提供 reload() 方法并调用 Page.reload"""
+        import threading as _th
+        from cdp_browser import CDPPage
+        p = object.__new__(CDPPage)
+        p._dom_ready = _th.Event()
+        p._load_ready = _th.Event()
+        sent = []
+        def _fake_send(method, params=None, timeout=30.0):
+            sent.append((method, params))
+            p._dom_ready.set()
+            return {}
+        p._send = _fake_send
+        p.reload(wait_until="domcontentloaded", timeout=5000)
+        self.assertEqual(sent, [("Page.reload", {})])
+
 
 if __name__ == "__main__":
     unittest.main()
