@@ -44,7 +44,7 @@ def _cfg_attr(name, default):
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 STATS_FILE = os.path.join(DATA_DIR, "daily_stats.json")
 AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
-APP_VERSION = "v0.0.3"
+APP_VERSION = "v0.0.4"
 
 
 def cleanup_old_logs(log_dir=None, keep_days=14):
