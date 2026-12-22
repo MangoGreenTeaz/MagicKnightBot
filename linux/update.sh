@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# MagicKnightBot Linux 一键安全更新脚本
+# MagicKnightBot Linux 一键安全无缝更新脚本（兼容 v0.0.1 / v0.0.2 / v0.0.3 升级）
 # 用法：
 #   1) 从 GitHub 拉取更新：  bash linux/update.sh
 #   2) 从压缩包覆盖更新：    bash linux/update.sh /root/douyu-magic-knight-linux-web.tar.gz
@@ -21,13 +21,27 @@ CODE_FILES=(
   requirements.txt .env.example
 )
 
-echo "=== [1/5] 备份现有代码至 ${BACKUP_DIR} ==="
+OLD_FILES=(
+  knight_gui.py
+  knight_gui.spec
+  DEPLOY_FOR_AGENT.md
+)
+
+_run_priv() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  else
+    sudo -n "$@"
+  fi
+}
+
+echo "=== [1/6] 备份现有代码至 ${BACKUP_DIR} ==="
 for f in "${CODE_FILES[@]}"; do
   [ -f "$f" ] && cp -p "$f" "${BACKUP_DIR}/"
 done
 [ -d web ] && cp -rp web "${BACKUP_DIR}/web"
 
-echo "=== [2/5] 更新代码文件 ==="
+echo "=== [2/6] 更新代码与静态资源 ==="
 if [ $# -ge 1 ] && [ -f "$1" ]; then
   ARCHIVE="$1"
   TMP_DIR="$(mktemp -d /tmp/mk_update.XXXXXX)"
@@ -37,7 +51,8 @@ if [ $# -ge 1 ] && [ -f "$1" ]; then
     [ -f "${TMP_DIR}/${f}" ] && cp -f "${TMP_DIR}/${f}" "${APP_DIR}/${f}"
   done
   [ -d "${TMP_DIR}/web" ] && rm -rf "${APP_DIR}/web" && cp -rp "${TMP_DIR}/web" "${APP_DIR}/web"
-  [ -f "${TMP_DIR}/game_data/logo.png" ] && mkdir -p "${APP_DIR}/game_data" && cp -f "${TMP_DIR}/game_data/logo.png" "${APP_DIR}/game_data/logo.png"
+  [ -d "${TMP_DIR}/game_data" ] && rm -rf "${APP_DIR}/game_data" && cp -rp "${TMP_DIR}/game_data" "${APP_DIR}/game_data"
+  [ -d "${TMP_DIR}/linux" ] && rm -rf "${APP_DIR}/linux" && cp -rp "${TMP_DIR}/linux" "${APP_DIR}/linux"
   echo "已从压缩包更新: ${ARCHIVE}"
 elif [ -d .git ]; then
   git fetch origin main || git fetch mine main
@@ -50,38 +65,53 @@ else
   exit 1
 fi
 
-echo "=== [3/5] 校验 Python 语法 ==="
+echo "=== [3/6] 校验 Python 语法 ==="
 python3 -m py_compile bot.py injected_js.py qr_login.py cdp_browser.py storage.py strategy.py notifier.py desktop_app.py web_server.py server_cli.py
 echo "PY_COMPILE_OK"
 
-echo "=== [4/5] 重启服务 ==="
-if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q '^magicknightbot-web\.service'; then
-  if [ "$(id -u)" -eq 0 ]; then
-    systemctl restart magicknightbot-web
+echo "=== [4/6] 同步 systemd 服务并重启 ==="
+if command -v systemctl >/dev/null 2>&1; then
+  # 迁移旧版 v0.0.1 服务单元（先停用释放 8765 端口，避免冲突）
+  for old_svc in magic-knight-web.service magic-knight.service; do
+    if [ -f "/etc/systemd/system/${old_svc}" ] || systemctl list-unit-files | grep -q "^${old_svc}"; then
+      echo "检测到旧服务 ${old_svc}，正在停用并移除..."
+      _run_priv systemctl disable --now "$old_svc" || true
+      _run_priv rm -f "/etc/systemd/system/${old_svc}" || true
+    fi
+  done
+
+  if [ -f "${APP_DIR}/linux/magicknightbot-web.service" ]; then
+    TMP_UNIT="$(mktemp /tmp/mk_unit.XXXXXX)"
+    sed -e "s|/opt/douyu-magic-knight|${APP_DIR}|g" -e "s|/opt/MagicKnightBot|${APP_DIR}|g" \
+      "${APP_DIR}/linux/magicknightbot-web.service" > "$TMP_UNIT"
+    _run_priv cp -f "$TMP_UNIT" /etc/systemd/system/magicknightbot-web.service
+    rm -f "$TMP_UNIT"
+    _run_priv systemctl daemon-reload
+    _run_priv systemctl enable magicknightbot-web.service >/dev/null 2>&1 || true
+    _run_priv systemctl restart magicknightbot-web.service
+    sleep 2
+    STATE="$(systemctl is-active magicknightbot-web.service || true)"
+    echo "SERVICE_STATE=${STATE}"
+    if [ "$STATE" != "active" ]; then
+      echo "[错误] 服务未正常启动，请检查 journalctl -u magicknightbot-web -n 50"
+      exit 1
+    fi
   else
-    sudo -n systemctl restart magicknightbot-web
+    echo "[提示] 未找到 linux/magicknightbot-web.service，请手动重启 server_cli.py --web"
   fi
-  sleep 2
-  STATE="$(systemctl is-active magicknightbot-web || true)"
-  echo "SERVICE_STATE=${STATE}"
-  if [ "$STATE" != "active" ]; then
-    echo "[错误] 服务未正常启动，请检查 journalctl -u magicknightbot-web -n 50"
-    exit 1
-  fi
-elif command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q '^magic-knight-web\.service'; then
-  if [ "$(id -u)" -eq 0 ]; then
-    systemctl restart magic-knight-web
-  else
-    sudo -n systemctl restart magic-knight-web
-  fi
-  sleep 2
-  STATE="$(systemctl is-active magic-knight-web || true)"
-  echo "SERVICE_STATE=${STATE}"
 else
-  echo "[提示] 未检测到 magicknightbot-web.service，请手动重启 server_cli.py --web"
+  echo "[提示] 未检测到 systemctl，请手动重启 server_cli.py --web"
 fi
 
-echo "=== [5/5] 端口鉴权自检 ==="
+echo "=== [5/6] 清理已知废弃残留文件 ==="
+for old_f in "${OLD_FILES[@]}"; do
+  if [ -f "${APP_DIR}/${old_f}" ]; then
+    rm -f "${APP_DIR}/${old_f}"
+    echo "已清理废弃文件: ${old_f}"
+  fi
+done
+
+echo "=== [6/6] 端口鉴权自检 ==="
 CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8765/ || echo '000')"
 echo "NO_AUTH_HTTP=${CODE}（预期 401）"
 echo "=== 更新完成（备份位于 ${BACKUP_DIR}）==="
