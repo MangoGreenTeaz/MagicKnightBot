@@ -19,6 +19,54 @@
 
 ---
 
+## 已部署环境：文件差异处理清单（更新必读）
+
+当服务器目录**已经部署过**，对比 GitHub 最新 `main` 分支发现文件不一致或有多余文件时，**严格按以下 4 类规则处理**：
+
+| 级别 | 含义 | 处理动作 |
+| :---: | --- | --- |
+| **1. 必须一致** | 运行代码、前端与资产 | **先备份至 `backup_<时间戳>/`，再用仓库最新文件强制覆盖** |
+| **2. 必须保留** | 登录态、配置与数据 | **严禁覆盖、严禁删除**（即使仓库中没有或内容不同） |
+| **3. 可有可无** | 缓存、文档与近期备份 | 不要求与仓库一致，保留即可（可按需精简旧备份） |
+| **4. 必须删除** | 废弃残留与未知散落文件 | 确认新服务正常启动后**删除**（疑似用户私货先列表确认） |
+
+### 1. 必须与仓库完全一致（强制覆盖）
+- **核心 Python 代码**：`bot.py`、`injected_js.py`、`qr_login.py`、`cdp_browser.py`、`storage.py`、`strategy.py`、`notifier.py`、`desktop_app.py`、`web_server.py`、`server_cli.py`
+- **前端静态资源**：`web/`（整个目录镜像同步：`index.html`、`styles.css`、`app.js`）
+- **资源与模板**：`game_data/`（整个目录镜像同步）、`linux/`（`install_linux.sh`、`update.sh`、`magicknightbot-web.service`、`magicknightbot.service`、`DEPLOY_FOR_AGENT.md`、`README_LINUX.md`、`Dockerfile`）、`requirements.txt`、`.env.example`
+- **systemd 服务文件**：`/etc/systemd/system/magicknightbot-web.service`（更新后同步实际安装路径，执行 `sudo -n systemctl daemon-reload`）
+
+### 2. 必须保留备份（严禁覆盖、严禁删除）
+- `.env`（Web 账号密码与推送密钥，权限保持 `600`，**严禁打印内容**）
+- `config.json`（用户在网页或桌面保存的所有配置）
+- `daily_stats.json`（今日及历史战报数据）
+- `chrome_profile/`（斗鱼登录态 Cookie 与 Chromium 用户目录）
+- `avatars/`（缓存的账号头像）
+- `logs/`（运行日志、`stats_archive_*.jsonl` 历史归档与超时截图）
+
+### 3. 可有可无（不强制一致，按需清理）
+- `backup_*/`（**建议只保留最近 1~2 份**，更早的历史备份确认稳定后可删）
+- `__pycache__/`（Python 自动生成的字节码缓存）
+- `README.md`、`tests/`、`MagicKnightBot.spec`（文档、单测与 Windows 打包配置，Linux 运行期不依赖）
+
+### 4. 其余不一致或废弃残留（必须删除）
+只要**不在第 1、2、3 类白名单内**，一律视为历史残留或临时垃圾，在核验新服务正常后清理：
+- **已改名废弃的旧文件**：`knight_gui.py`、`knight_gui.spec`、根目录旧 `DEPLOY_FOR_AGENT.md`（现已统一移至 `linux/DEPLOY_FOR_AGENT.md`）
+- **已废弃的旧 systemd 单元**：`/etc/systemd/system/magic-knight-web.service`、`/etc/systemd/system/magic-knight.service`（先确认 `magicknightbot-web.service` 已正常接管，再 `disable --now` 并删除）
+- **临时与散落备份文件**：`/tmp/mk_update*`、`/tmp/mk_patch*`、根目录散落的 `*.bak*` / `*.pyc` / 已部署完毕的安装压缩包（如 `*.tar.gz`）
+- **未知多余代码文件**：仓库中已不存在、且不在第 2/3 类中的旧 `.py` / `.sh` / `.html` / `.js` / `.css`（若不确定是否为用户自建脚本，先列出文件名向用户确认后再删）
+
+### 已部署环境标准更新流程
+1. 将最新 `main` 浅克隆至 `/tmp/mk_update_new`（或直接运行 `bash linux/update.sh`）。
+2. 将当前 **第 1 类** 文件备份到 `backup_$(date +%Y%m%d_%H%M%S)/`。
+3. 用 `/tmp/mk_update_new` 中的 **第 1 类** 文件强制覆盖（跳过 **第 2 类**，严禁动 `.env`、`config.json`、`daily_stats.json`、`chrome_profile/`、`avatars/`、`logs/`）。
+4. 同步 `/etc/systemd/system/magicknightbot-web.service`（注意保留实际 `WorkingDirectory` / `ExecStart` 路径）并执行 `sudo -n systemctl daemon-reload`。
+5. 执行 `python3 -m py_compile` 校验全部第 1 类 `.py` 文件；通过后执行 `sudo -n systemctl restart magicknightbot-web.service`。
+6. 验证 `systemctl is-active magicknightbot-web.service` 为 `active`，且 `curl -s --max-time 5 -o /dev/null -w 'HTTP_CODE=%{http_code}\n' http://127.0.0.1:8765/` 返回 `401`。
+7. 按 **第 4 类** 规则清理残留旧文件与 `/tmp/mk_update_new`（**第 2 类** 务必保留并 `ls -la` 核验存在，不要读 `.env` 内容）。
+
+---
+
 ## Step 1：确认目录、Python 版本与 `.env` 权限
 
 1. 将项目克隆或解压到目标目录（推荐 `/opt/MagicKnightBot` 或 `/opt/douyu-magic-knight`；如无 `/opt` 写权限，可使用 `~/MagicKnightBot` 并同步修改 Step 4 的 `WorkingDirectory` 和 `ExecStart`）：
