@@ -1522,6 +1522,15 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         self.assertGreater(sc_reach, sc_perm)
         self.assertGreater(sc_perm, sc_unreach)
 
+    def test_prop_all_injected_js_constants_imported_in_bot(self):
+        """回归测试：injected_js 中导出的所有 JS 脚本常量必须全部在 bot.py 中导入，防止运行时 NameError"""
+        import injected_js
+        exported = [k for k in vars(injected_js) if k.isupper() and (k.startswith("JS_") or k.endswith("_JS"))]
+        self.assertGreaterEqual(len(exported), 17)
+        for name in exported:
+            self.assertTrue(hasattr(botmod, name), f"bot.py 缺少导入: {name}")
+            self.assertIs(getattr(botmod, name), getattr(injected_js, name))
+
 
 if __name__ == "__main__":
     unittest.main()
