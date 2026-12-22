@@ -11,6 +11,10 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$APP_DIR"
 
+export PAGER=cat
+export SYSTEMD_PAGER=cat
+export GIT_PAGER=cat
+
 TS="$(date +%Y%m%d_%H%M%S)"
 BACKUP_DIR="${APP_DIR}/backup_${TS}"
 mkdir -p "$BACKUP_DIR"
@@ -73,7 +77,7 @@ echo "=== [4/6] 同步 systemd 服务并重启 ==="
 if command -v systemctl >/dev/null 2>&1; then
   # 迁移旧版 v0.0.1 服务单元（先停用释放 8765 端口，避免冲突）
   for old_svc in magic-knight-web.service magic-knight.service; do
-    if [ -f "/etc/systemd/system/${old_svc}" ] || systemctl list-unit-files | grep -q "^${old_svc}"; then
+    if [ -f "/etc/systemd/system/${old_svc}" ] || systemctl list-unit-files --no-pager 2>/dev/null | grep -q "^${old_svc}"; then
       echo "检测到旧服务 ${old_svc}，正在停用并移除..."
       _run_priv systemctl disable --now "$old_svc" || true
       _run_priv rm -f "/etc/systemd/system/${old_svc}" || true

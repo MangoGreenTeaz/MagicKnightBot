@@ -7,6 +7,7 @@
 >   2. 执行的命令与关键报错原文；
 >   3. 需要用户介入的操作建议。
 > - **安全要求**：若从 GitHub 克隆部署，仓库本身不包含 `.env`；请按 `.env.example` 创建 `.env` 并执行 `chmod 600 .env`，**严禁在输出、日志或回复中回显 `.env` 中的密码或推送密钥明文**。
+> - **防卡死要求**：所有 `systemctl` / `journalctl` / `git` 命令务必加 **`--no-pager`**（或先执行 `export PAGER=cat SYSTEMD_PAGER=cat GIT_PAGER=cat`），避免触发 `less` 分页器卡住等待按 `q`。
 
 ---
 
