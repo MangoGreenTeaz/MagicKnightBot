@@ -577,7 +577,13 @@ openSettings("logs"); } else if (e.key === "Escape") { if (_openCs) { closeCusto
 closeSettings(); } else if (!$("history-backdrop").classList.contains("hidden")) { $("history-backdrop").classList.add("hidden"); } else if (!$("shot-backdrop").classList.contains("hidden")) { $("shot-backdrop").classList.add("hidden"); } else if (!$("qr-backdrop").classList.contains("hidden")) { $("btn-qr-cancel").click(); } } }); } async function init() { bindEvents(); const a = api(); if (!a) return;
 const initData = await a.get_init_state(); if (!initData) return; if (initData.version && $("app-version")) $("app-version").textContent = initData.version; state.config = initData.config || {}; state.account = initData.account || state.account; state.stamp.count = initData.stamp_count;
 state.stamp.warn = Boolean(initData.stamp_warn); state.scheduleDoneToday = Boolean(initData.schedule_done_today); state.stats = initData.stats || state.stats; state.icons = initData.icons || state.icons; state.dataDir = initData.data_dir || "";
-state.summaryLogs = initData.summary_logs || []; state.debugLogs = initData.debug_logs || []; renderHeader(); renderConsole(); renderRewards(); renderSummaryLogsFull(); }
+state.summaryLogs = initData.summary_logs || []; state.debugLogs = initData.debug_logs || [];
+if (window.__MK_WEB_MODE__) {
+  const hlRow = $("set-headless") && $("set-headless").closest(".pref-row");
+  if (hlRow) hlRow.classList.add("hidden");
+  if ($("btn-open-dir")) $("btn-open-dir").classList.add("hidden");
+}
+renderHeader(); renderConsole(); renderRewards(); renderSummaryLogsFull(); }
 if (window.pywebview && window.pywebview.api) {
   init();
 } else if (window.__MK_WEB_MODE__) {
