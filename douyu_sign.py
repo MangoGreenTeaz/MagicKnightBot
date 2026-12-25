@@ -743,3 +743,164 @@ def run_daily_sign(cookie_header, opts=None, rid=84452, allow_follow=False,
         "total_skipped": total_skipped,
         "results": results,
     }
+
+
+def get_early_sign_minute(uid, date_str):
+    """返回指定账号在当天 00:05~00:45 之间的确定性随机分钟（重启不漂移）。"""
+    import hashlib
+    seed = f"{str(uid or '').strip()}:{str(date_str or '').strip()}:mk_early_sign".encode("utf-8")
+    digest = hashlib.sha256(seed).digest()
+    return 5 + (int.from_bytes(digest[:4], "big") % 41)
+
+
+def get_late_watchpoints_minute(uid, date_str):
+    """返回指定账号在当天 22:00~22:59 之间的确定性随机分钟（重启不漂移）。"""
+    import hashlib
+    seed = f"{str(uid or '').strip()}:{str(date_str or '').strip()}:mk_late_watchpoints".encode("utf-8")
+    digest = hashlib.sha256(seed).digest()
+    return int.from_bytes(digest[:4], "big") % 60
+
+
+def build_sign_summary(res, date_str):
+    """将 run_daily_sign 返回值转为可持久化与合并推送的摘要 dict。"""
+    if not isinstance(res, dict):
+        return {}
+    ok = int(res.get("total_ok") or 0)
+    skip = int(res.get("total_skipped") or 0)
+    fail = int(res.get("total_fail") or 0)
+    parts = [f"{ok} 成功", f"{skip} 跳过"]
+    if fail > 0:
+        parts.append(f"{fail} 失败")
+    detail_items = []
+    for r in (res.get("results") or []):
+        lbl = SIGN_LABELS.get(r.get("key"), str(r.get("key") or ""))
+        if r.get("fail", 0) > 0:
+            detail_items.append(f"{lbl}失败")
+        elif r.get("ok", 0) > 0:
+            detail_items.append(f"{lbl}成功")
+        else:
+            detail_items.append(f"{lbl}跳过")
+    return {
+        "date": str(date_str or "").strip(),
+        "ok": ok,
+        "skip": skip,
+        "fail": fail,
+        "summary": " · ".join(parts),
+        "detail": " / ".join(detail_items),
+    }
+
+
+def decide_auto_sign_action(uid, now, state, *, sign_enabled, has_login, sign_last_date,
+                            watchpoints_enabled, watchpoints_last_date, mono_now=None):
+    """共享自动签到状态机（desktop_app 与 server_cli --daemon 共用，避免双份逻辑漂移）。
+    返回 (mode, late_log_msg):
+      - mode: None | "full" | "watchpoints_late"
+      - late_log_msg: 当日首次排期晚补时的提示文案（否则 None）
+    """
+    if not sign_enabled or not has_login:
+        return None, None
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return None, None
+    today_key = now.strftime("%Y-%m-%d")
+    if state.get("retry_date") != today_key or state.get("retry_uid") != uk:
+        state["retry_date"] = today_key
+        state["retry_uid"] = uk
+        state["retry_count"] = 0
+        state["next_retry_ts"] = 0.0
+        state["late_retry_count"] = 0
+        state["late_next_retry_ts"] = 0.0
+
+    cur_mono = time.monotonic() if mono_now is None else float(mono_now)
+    # 1) 早签分支：当天尚未全成功时，到达 00:05~00:45 随机分钟（或启动已过该时间）后触发全量签到
+    if str(sign_last_date or "").strip() != today_key:
+        early_min = get_early_sign_minute(uk, today_key)
+        log_msg = None
+        early_log_key = ("early", uk, today_key)
+        if now.hour == 0 and now.minute < early_min:
+            if state.get("early_logged_key") != early_log_key:
+                state["early_logged_key"] = early_log_key
+                log_msg = f"今日自动早签已排期：00:{early_min:02d} 随机执行"
+            return None, log_msg
+        retries = int(state.get("retry_count") or 0)
+        next_ts = float(state.get("next_retry_ts") or 0.0)
+        if retries == 0 or (retries <= 2 and cur_mono >= next_ts):
+            return "full", None
+        return None, None
+
+    # 2) 晚补分支：22:00~22:59 随机分钟静默补领观播积分 watchpoints（绝不推送）
+    if not watchpoints_enabled or str(watchpoints_last_date or "").strip() == today_key:
+        return None, None
+    target_min = get_late_watchpoints_minute(uk, today_key)
+    log_msg = None
+    log_key = (uk, today_key)
+    if state.get("late_logged_key") != log_key and now.hour < 23:
+        state["late_logged_key"] = log_key
+        log_msg = f"今日观播积分晚补已排期：22:{target_min:02d} 随机静默执行（不推送）"
+    if now.hour > 22 or (now.hour == 22 and now.minute >= target_min):
+        l_retries = int(state.get("late_retry_count") or 0)
+        l_next = float(state.get("late_next_retry_ts") or 0.0)
+        if l_retries == 0 or (l_retries <= 2 and cur_mono >= l_next):
+            return "watchpoints_late", log_msg
+    return None, log_msg
+
+
+def record_auto_sign_outcome(uid, today_key, hour, mode, res, state, *, auto=True,
+                             save_summary_fn=None, save_sign_date_fn=None,
+                             save_watchpoints_date_fn=None, mono_now=None):
+    """统一处理自动签到结果落账与重试冷却。
+    修复反例：
+      1) 即使 results 为空（如缺 Cookie 提前返回），只要失败也必须递增 retry_count 并进入 30 分钟冷却。
+      2) 晚补模式（watchpoints_late）遇空结果/异常同样进入 30 分钟冷却，避免 22:xx~23:59 无限空转。
+    返回 (fail_cnt, retry_msg)。
+    """
+    uk = str(uid or "").strip()
+    if uk == "default":
+        uk = ""
+    has_results = bool(isinstance(res, dict) and res.get("results"))
+    if mode == "watchpoints_late":
+        if has_results:
+            if uk and save_watchpoints_date_fn is not None:
+                save_watchpoints_date_fn(uk, today_key)
+            state["late_retry_count"] = 0
+            state["late_next_retry_ts"] = 0.0
+            return int((res or {}).get("total_fail") or 0), None
+        if auto:
+            cur_mono = time.monotonic() if mono_now is None else float(mono_now)
+            state["retry_date"] = today_key
+            if uk:
+                state["retry_uid"] = uk
+            lcnt = int(state.get("late_retry_count") or 0) + 1
+            state["late_retry_count"] = lcnt
+            state["late_next_retry_ts"] = cur_mono + 1800.0
+            if lcnt <= 2:
+                return 1, f"晚间观播积分补领失败（无结果/登录态缺失），将在 30 分钟后静默重试（第 {lcnt}/2 次）"
+            return 1, "晚间观播积分补领连续失败，今日不再自动重试"
+        return 1, None
+    ok = bool(isinstance(res, dict) and res.get("ok") and has_results)
+    fail_cnt = int((res or {}).get("total_fail") or 0)
+    if not has_results and not ok:
+        fail_cnt = max(fail_cnt, 1)
+
+    if uk and has_results and save_summary_fn is not None:
+        save_summary_fn(uk, build_sign_summary(res, today_key))
+
+    if ok:
+        if uk and save_sign_date_fn is not None:
+            save_sign_date_fn(uk, today_key)
+        state["retry_count"] = 0
+        state["next_retry_ts"] = 0.0
+        if int(hour) >= 22 and uk and save_watchpoints_date_fn is not None:
+            save_watchpoints_date_fn(uk, today_key)
+        return 0, None
+
+    if auto:
+        cur_mono = time.monotonic() if mono_now is None else float(mono_now)
+        state["retry_date"] = today_key
+        cnt = int(state.get("retry_count") or 0) + 1
+        state["retry_count"] = cnt
+        state["next_retry_ts"] = cur_mono + 1800.0
+        if cnt <= 2:
+            return fail_cnt, f"检测到 {fail_cnt} 项失败（或登录态缺失），将在 30 分钟后自动重试（第 {cnt}/2 次）"
+        return fail_cnt, f"连续重试后仍有 {fail_cnt} 项失败，今日不再自动重试"
+    return fail_cnt, None

@@ -16,7 +16,7 @@
 - 鉴权：HTTP Basic Auth（自动从 `.env` 读取 `MK_WEB_USER` / `MK_WEB_PASS`）
 - 通知：支持 Server酱（微信）/ Qmsg酱（QQ）/ PushPlus（中国移动 `cmcc` 新消息 ClawBot、微信 `clawbot`、微信公众号 `wechat`），内置标准库 `urllib` 兜底，无须强制安装第三方 pip 包
 - 登录态：不包含 `chrome_profile/`，部署后由用户在网页右上角点击「扫码登录 / 切换账号」直接通过浏览器端口完成扫码授权
-- 7×24 运行：通过 `systemd` 常驻 Web 服务，用户在网页中勾选「静默后台挂机」+「定时自动挂机」并点击「开始挂机」后，每小时 `:05` 自动查询服务端剩余体力并开局
+- 7×24 运行：通过 `systemd` 常驻 Web 服务，用户在网页中勾选「定时自动挂机」并点击「开始挂机」后，每小时 `:05` 自动查询服务端剩余体力并开局
 
 ---
 
@@ -32,7 +32,7 @@
 | **4. 必须删除** | 废弃残留与未知散落文件 | 确认新服务正常启动后**删除**（疑似用户私货先列表确认） |
 
 ### 1. 必须与仓库完全一致（强制覆盖）
-- **核心 Python 代码**：`bot.py`、`injected_js.py`、`qr_login.py`、`cdp_browser.py`、`storage.py`、`strategy.py`、`notifier.py`、`desktop_app.py`、`web_server.py`、`server_cli.py`
+- **核心 Python 代码**：`bot.py`、`injected_js.py`、`qr_login.py`、`cdp_browser.py`、`storage.py`、`strategy.py`、`notifier.py`、`douyu_sign.py`、`desktop_app.py`、`web_server.py`、`server_cli.py`
 - **前端静态资源**：`web/`（整个目录镜像同步：`index.html`、`styles.css`、`app.js`）
 - **资源与模板**：`game_data/`（整个目录镜像同步）、`linux/`（`install_linux.sh`、`update.sh`、`magicknightbot-web.service`、`magicknightbot.service`、`DEPLOY_FOR_AGENT.md`、`README_LINUX.md`、`Dockerfile`）、`requirements.txt`、`.env.example`
 - **systemd 服务文件**：`/etc/systemd/system/magicknightbot-web.service`（更新后同步实际安装路径，执行 `sudo -n systemctl daemon-reload`）
@@ -79,7 +79,7 @@
    ls -la
    ```
    确认包含以下关键文件与目录：
-   - `server_cli.py`, `web_server.py`, `desktop_app.py`, `bot.py`, `injected_js.py`, `qr_login.py`, `cdp_browser.py`, `storage.py`, `strategy.py`, `notifier.py`
+   - `server_cli.py`, `web_server.py`, `desktop_app.py`, `bot.py`, `injected_js.py`, `qr_login.py`, `cdp_browser.py`, `storage.py`, `strategy.py`, `notifier.py`, `douyu_sign.py`
    - `web/` (`index.html`, `styles.css`, `app.js`)
    - `game_data/` (`logo.png`, `icon.ico`, `icons/`, 技能/英雄数据)
    - `linux/` (`magicknightbot-web.service`, `install_linux.sh`, `update.sh`)
@@ -121,7 +121,7 @@ command -v chromium || command -v chromium-browser || command -v google-chrome
 ## Step 3：语法检查与基础状态校验
 
 ```bash
-python3 -m py_compile cdp_browser.py injected_js.py qr_login.py bot.py storage.py strategy.py notifier.py desktop_app.py web_server.py server_cli.py
+python3 -m py_compile cdp_browser.py injected_js.py qr_login.py bot.py storage.py strategy.py notifier.py douyu_sign.py desktop_app.py web_server.py server_cli.py
 python3 server_cli.py --status
 ```
 - 期望：`py_compile` 无报错；`--status` 正常打印账号/战绩状态（因未带 `chrome_profile/`，显示未登录是正常现象）。
@@ -201,7 +201,7 @@ curl -s --max-time 5 https://ifconfig.me || echo "<服务器公网IP>"
 2. 提醒放行云厂商安全组 `TCP 8765`（如有需要）。
 3. 首次打开网页后的 4 步操作：
    - 右上角头像 → **扫码登录 / 切换账号**，用手机斗鱼 App 扫码授权（若偶发遇到滑块/短信二次验证，需在本地登录后上传 `chrome_profile/` 目录）；
-   - 打开 **设置 → 运行与系统**：勾选 **「静默后台挂机」** 与 **「定时自动挂机」**（每小时 `:05` 自动检查体力并开局）；
+   - 打开 **设置 → 运行与系统**：勾选 **「定时自动挂机」**（每小时 `:05` 自动检查体力并开局；Web 端默认无头运行，无需桌面静默选项）；
    - 打开 **设置 → 推送通知**：确认已启用微信推送（密钥已从 `.env` 自动加载，无需重复填写；建议不要频繁点测试以免消耗每日 5 条免费额度）；
    - 返回主页，点击 **「开始挂机」**，即可开始 7×24 小时自动运行并在网页实时查看日志、HUD 与战报收益。
 

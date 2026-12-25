@@ -44,7 +44,7 @@ def _cfg_attr(name, default):
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 STATS_FILE = os.path.join(DATA_DIR, "daily_stats.json")
 AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
-APP_VERSION = "v0.0.7"
+APP_VERSION = "v0.0.8"
 
 
 def cleanup_old_logs(log_dir=None, keep_days=14):
@@ -106,7 +106,7 @@ DEFAULT_SIGN_OPTS = {
     "watchpoints": True,
     "stardiscover": True,
 }
-DEFAULT_SIGN_STAR_ALLOW_FOLLOW = False
+DEFAULT_SIGN_STAR_ALLOW_FOLLOW = True
 DEFAULT_STAMP_LIMIT_ENABLED = False
 DEFAULT_STAMP_LIMIT_THRESHOLD = 2000
 DEFAULT_ROUND_MODE = "unlimited_free"
@@ -390,6 +390,42 @@ def save_sign_last_date(uid, date_str):
     nxt = dict(cur) if isinstance(cur, dict) else {}
     nxt[uk] = str(date_str or "").strip()
     return update_config({"sign_last_date_by_uid": nxt})
+
+def get_saved_watchpoints_last_date(uid=None):
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return ""
+    m = _load_config_ro().get("watchpoints_last_date_by_uid")
+    return str(m.get(uk) or "").strip() if isinstance(m, dict) else ""
+
+def save_watchpoints_last_date(uid, date_str):
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return False
+    cur = _load_config_ro().get("watchpoints_last_date_by_uid")
+    nxt = dict(cur) if isinstance(cur, dict) else {}
+    nxt[uk] = str(date_str or "").strip()
+    return update_config({"watchpoints_last_date_by_uid": nxt})
+
+def get_saved_sign_last_summary(uid=None):
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return {}
+    m = _load_config_ro().get("sign_last_summary_by_uid")
+    val = m.get(uk) if isinstance(m, dict) else None
+    return dict(val) if isinstance(val, dict) else {}
+
+def save_sign_last_summary(uid, summary):
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return False
+    cur = _load_config_ro().get("sign_last_summary_by_uid")
+    nxt = dict(cur) if isinstance(cur, dict) else {}
+    if isinstance(summary, dict) and summary:
+        nxt[uk] = dict(summary)
+    else:
+        nxt.pop(uk, None)
+    return update_config({"sign_last_summary_by_uid": nxt})
 
 def get_saved_star_follow_pending(uid=None):
     uk = str(uid or "").strip()

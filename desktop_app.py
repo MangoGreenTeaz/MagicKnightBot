@@ -110,6 +110,8 @@ class AppController:
         self._stamp_warn_active = False
         self._stamp_timer = None
         self._last_schedule_slot = None
+        self._sign_last_check_ts = 0.0
+        self._sign_sched_state = {}
 
         self._run_start_ts = None
         self._active_round_idx = 0
@@ -466,6 +468,7 @@ class AppController:
                         pass
 
             self._check_hourly_auto_schedule()
+            self._check_auto_sign()
             self._stop_event.wait(0.2)
 
     def _reset_schedule_lock(self):
@@ -505,13 +508,6 @@ class AppController:
         if not botmod.CHROME or not botmod.has_login():
             self._log("[定时挂机] %02d:05 检查：未检测到登录态或浏览器，跳过本次" % cur.hour, "dim")
             return
-
-        # 启用每日自动签到时，当天首次定时检查顺带异步跑一次 6 大签到
-        if botmod.get_saved_sign_enabled():
-            st_cur = botmod.get_current_account_stats() or {}
-            uid_cur = str(st_cur.get("uid") or "").strip()
-            if uid_cur and uid_cur != "default" and botmod.get_saved_sign_last_date(uid_cur) != today_key:
-                self.run_daily_sign_async(auto=True)
 
         st = botmod.get_current_account_stats()
         battle_cnt = int((st or {}).get("battle_count") or 0)
@@ -932,7 +928,41 @@ class AppController:
             "stats": botmod.get_current_account_stats(),
         }
 
-    def run_daily_sign_async(self, opts=None, allow_follow=None, auto=False):
+    def _check_auto_sign(self, now=None):
+        """独立于挂机锁与定时挂机开关的自动签到调度（复用 douyu_sign 共享状态机）。"""
+        if not botmod.get_saved_sign_enabled():
+            return
+        cur = now or datetime.datetime.now()
+        mono = time.monotonic()
+        if now is None and (mono - getattr(self, "_sign_last_check_ts", 0.0)) < 30.0:
+            return
+        self._sign_last_check_ts = mono
+
+        if getattr(self, "_signing", False) or self.logging_in or not botmod.has_login():
+            return
+        st = botmod.get_current_account_stats() or {}
+        uid = str(st.get("uid") or "").strip()
+        if not uid or uid == "default":
+            return
+
+        import douyu_sign
+        today_key = cur.strftime("%Y-%m-%d")
+        opts = botmod.get_saved_sign_opts()
+        mode, log_msg = douyu_sign.decide_auto_sign_action(
+            uid, cur, self._sign_sched_state,
+            sign_enabled=True,
+            has_login=True,
+            sign_last_date=botmod.get_saved_sign_last_date(uid),
+            watchpoints_enabled=bool(opts.get("watchpoints")),
+            watchpoints_last_date=botmod.get_saved_watchpoints_last_date(uid),
+            mono_now=mono,
+        )
+        if log_msg:
+            self._log(f"[每日签到] {log_msg}", "dim")
+        if mode:
+            self.run_daily_sign_async(auto=True, mode=mode, now=cur)
+
+    def run_daily_sign_async(self, opts=None, allow_follow=None, auto=False, mode="full", now=None):
         if getattr(self, "_signing", False):
             return {"ok": False, "message": "签到正在进行中，请稍候"}
         if not botmod.has_login():
@@ -940,9 +970,12 @@ class AppController:
                 self._log("[每日签到] 未检测到斗鱼登录态，请先登录", "warn")
             return {"ok": False, "message": "未检测到斗鱼登录态，请先登录"}
         self._signing = True
+        cur_now = now or datetime.datetime.now()
+        today_key = cur_now.strftime("%Y-%m-%d")
 
         def _worker():
             import douyu_sign
+            tag = "晚间观播积分补领" if mode == "watchpoints_late" else "每日签到"
             try:
                 st = botmod.get_current_account_stats() or {}
                 uid = str(st.get("uid") or "").strip()
@@ -951,10 +984,12 @@ class AppController:
                 ck = botmod.get_saved_douyu_cookie(uid or None)
                 raw_rid = botmod.get_saved_rid()
                 rid = int(raw_rid) if (raw_rid and raw_rid.isdigit() and int(raw_rid) > 0) else botmod.DEFAULT_RID
-                eff_opts = opts if isinstance(opts, dict) else botmod.get_saved_sign_opts()
+                eff_opts = {"watchpoints": True} if mode == "watchpoints_late" else (
+                    opts if isinstance(opts, dict) else botmod.get_saved_sign_opts()
+                )
                 eff_follow = botmod.get_saved_sign_star_allow_follow() if allow_follow is None else bool(allow_follow)
                 pending = botmod.get_saved_star_follow_pending(uid)
-                self._log("[每日签到] 开始执行每日签到任务…", "sys")
+                self._log(f"[{tag}] 开始执行{('（静默，不推送）' if mode == 'watchpoints_late' else '')}…", "sys")
                 res = douyu_sign.run_daily_sign(
                     ck,
                     opts=eff_opts,
@@ -964,17 +999,31 @@ class AppController:
                     save_pending_fn=(lambda lst: botmod.save_star_follow_pending(uid, lst)) if uid else None,
                     log_fn=lambda msg, kind="info": self._log(msg, kind),
                 )
-                if uid and res.get("results"):
-                    botmod.save_sign_last_date(uid, botmod._today_str())
-                self._log(f"[每日签到] {res.get('message')}", "win" if res.get("ok") else "warn")
-                self._emit_ui({
-                    "toast": res.get("message") or "签到完成",
-                    "sign_done": True,
-                    "sign_state": self.get_sign_state(),
-                })
+                _, retry_msg = douyu_sign.record_auto_sign_outcome(
+                    uid, today_key, cur_now.hour, mode, res, self._sign_sched_state,
+                    auto=auto,
+                    save_summary_fn=botmod.save_sign_last_summary,
+                    save_sign_date_fn=botmod.save_sign_last_date,
+                    save_watchpoints_date_fn=botmod.save_watchpoints_last_date,
+                )
+                if retry_msg:
+                    self._log(f"[{tag}] {retry_msg}", "warn")
+                self._log(f"[{tag}] {res.get('message')}", "win" if res.get("ok") else "warn")
+                if mode != "watchpoints_late":
+                    self._emit_ui({
+                        "toast": res.get("message") or "签到完成",
+                        "sign_done": True,
+                        "sign_state": self.get_sign_state(),
+                    })
+                else:
+                    self._emit_ui({"sign_state": self.get_sign_state()})
             except Exception as e:
-                self._log(f"[每日签到] 执行异常：{e}", "warn")
-                self._emit_ui({"toast": f"签到异常：{e}", "sign_done": True})
+                douyu_sign.record_auto_sign_outcome(
+                    "", today_key, cur_now.hour, mode, None, self._sign_sched_state, auto=auto,
+                )
+                self._log(f"[{tag}] 执行异常：{e}", "warn")
+                if mode != "watchpoints_late":
+                    self._emit_ui({"toast": f"签到异常：{e}", "sign_done": True})
             finally:
                 self._signing = False
 

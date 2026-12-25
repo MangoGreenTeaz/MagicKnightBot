@@ -127,11 +127,77 @@ def _check_can_start(args):
     return cnt < limit, f"今日已完成 {cnt}/{limit} 局（离线兜底）"
 
 
+def _maybe_daemon_auto_sign(args, now, state):
+    """daemon 模式下的独立自动签到调度（复用 douyu_sign 共享状态机，与桌面/Web 端行为一致）。"""
+    if state.get("signing"):
+        return
+    if not botmod.get_saved_sign_enabled() or not botmod.has_login():
+        return
+    st = botmod.get_current_account_stats() or {}
+    uid = str(st.get("uid") or "").strip()
+    if not uid or uid == "default":
+        return
+
+    import douyu_sign
+    today_key = now.strftime("%Y-%m-%d")
+    opts = botmod.get_saved_sign_opts()
+    mode, log_msg = douyu_sign.decide_auto_sign_action(
+        uid, now, state,
+        sign_enabled=True,
+        has_login=True,
+        sign_last_date=botmod.get_saved_sign_last_date(uid),
+        watchpoints_enabled=bool(opts.get("watchpoints")),
+        watchpoints_last_date=botmod.get_saved_watchpoints_last_date(uid),
+    )
+    if log_msg:
+        botmod.log(f"[Daemon][每日签到] {log_msg}")
+    if not mode:
+        return
+
+    state["signing"] = True
+    rid = args.rid if args.rid else int(botmod.get_saved_rid() or botmod.DEFAULT_RID)
+    ck = botmod.get_saved_douyu_cookie(uid)
+    eff_opts = {"watchpoints": True} if mode == "watchpoints_late" else opts
+
+    def _run_sign():
+        tag = "晚间观播积分补领" if mode == "watchpoints_late" else "每日签到"
+        try:
+            botmod.log(f"[Daemon][{tag}] 开始执行{'（静默，不推送）' if mode == 'watchpoints_late' else ''}…")
+            res = douyu_sign.run_daily_sign(
+                ck,
+                opts=eff_opts,
+                rid=rid,
+                allow_follow=botmod.get_saved_sign_star_allow_follow(),
+                pending_rids=botmod.get_saved_star_follow_pending(uid),
+                save_pending_fn=lambda lst: botmod.save_star_follow_pending(uid, lst),
+                log_fn=lambda msg, _k="info": botmod.log(msg),
+            )
+            _, retry_msg = douyu_sign.record_auto_sign_outcome(
+                uid, today_key, now.hour, mode, res, state,
+                auto=True,
+                save_summary_fn=botmod.save_sign_last_summary,
+                save_sign_date_fn=botmod.save_sign_last_date,
+                save_watchpoints_date_fn=botmod.save_watchpoints_last_date,
+            )
+            if retry_msg:
+                botmod.log(f"[Daemon][{tag}] {retry_msg}")
+            botmod.log(f"[Daemon][{tag}] {res.get('message')}")
+        except Exception as e:
+            douyu_sign.record_auto_sign_outcome(uid, today_key, now.hour, mode, None, state, auto=True)
+            botmod.log(f"[Daemon][{tag}] 执行异常: {e}")
+        finally:
+            state["signing"] = False
+
+    threading.Thread(target=_run_sign, daemon=True).start()
+
+
 def _cmd_daemon(args):
     sched_min = max(0, min(59, int(args.schedule_minute)))
     botmod.log(f"[Daemon] 无头守护进程已启动（每小时 :{sched_min:02d} 自动检查，无免费体力自动跳过）")
     last_slot = None
+    sign_state = {}
     if args.run_now and not _STOP_EVENT.is_set():
+        _maybe_daemon_auto_sign(args, datetime.datetime.now(), sign_state)
         ok, desc = _check_can_start(args)
         if not ok:
             botmod.log(f"[Daemon] {desc}，跳过立即开局")
@@ -140,6 +206,7 @@ def _cmd_daemon(args):
 
     while not _STOP_EVENT.is_set():
         now = datetime.datetime.now()
+        _maybe_daemon_auto_sign(args, now, sign_state)
         slot = (now.strftime("%Y-%m-%d"), now.hour)
         if now.minute == sched_min and slot != last_slot:
             last_slot = slot

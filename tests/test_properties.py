@@ -1744,6 +1744,242 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         self.assertEqual(sd["fail"], 0)
         self.assertTrue(any("已默认安全跳过" in m for m in sd["messages"]))
 
+    def test_prop_auto_sign_schedule_and_merged_push(self):
+        """自动签到属性测试：晚补 22:00~22:59 随机确定性执行且不推送 + 解耦挂机锁 + 合并推送"""
+        import datetime, tempfile, time
+        from unittest import mock
+        import douyu_sign, desktop_app, storage
+
+        # 1) 早签/晚补随机分钟确定性且落在各自范围
+        e1 = douyu_sign.get_early_sign_minute("943038187", "2026-12-25")
+        e2 = douyu_sign.get_early_sign_minute("943038187", "2026-12-25")
+        self.assertEqual(e1, e2)
+        self.assertTrue(5 <= e1 <= 45)
+        self.assertTrue(storage.DEFAULT_SIGN_STAR_ALLOW_FOLLOW)
+        m1 = douyu_sign.get_late_watchpoints_minute("943038187", "2026-12-25")
+        m2 = douyu_sign.get_late_watchpoints_minute("943038187", "2026-12-25")
+        self.assertEqual(m1, m2)
+        self.assertTrue(0 <= m1 <= 59)
+
+        # 2) 早签 / 晚补与挂机锁解耦 + 失败不锁当日 + 晚补静默不推送
+        with tempfile.TemporaryDirectory() as td:
+            orig = (botmod.DATA_DIR, botmod.CONFIG_FILE, storage.DATA_DIR, storage.CONFIG_FILE)
+            botmod.DATA_DIR = storage.DATA_DIR = td
+            botmod.CONFIG_FILE = storage.CONFIG_FILE = os.path.join(td, "config.json")
+            try:
+                storage.save_sign_enabled(True)
+                storage.save_sign_opts({"client": True, "watchpoints": True})
+                today = botmod._today_str()
+                y, mo, d = map(int, today.split("-"))
+
+                ctrl = desktop_app.AppController()
+                try:
+                    ctrl._schedule_done_date = today  # 模拟 10 局挂机已锁定
+                    calls = []
+
+                    def _fake_sign_async(opts=None, allow_follow=None, auto=False, mode="full", now=None):
+                        calls.append(mode)
+                        return {"ok": True, "async": True}
+
+                    with mock.patch.object(botmod, "has_login", return_value=True), \
+                         mock.patch.object(botmod, "get_current_account_stats", return_value={"uid": "943038187"}), \
+                         mock.patch.object(ctrl, "run_daily_sign_async", side_effect=_fake_sign_async):
+                        # 早签未完成：在随机早签分钟前不触发，到达后即使挂机已锁定也照常触发 full
+                        em = douyu_sign.get_early_sign_minute("943038187", today)
+                        ctrl._check_auto_sign(now=datetime.datetime(y, mo, d, 0, em - 1))
+                        self.assertEqual(calls, [])
+                        ctrl._check_auto_sign(now=datetime.datetime(y, mo, d, 0, em))
+                        self.assertEqual(calls, ["full"])
+
+                        # 早签已完成：在随机晚补分钟前 1 分钟不触发晚补
+                        storage.save_sign_last_date("943038187", today)
+                        if m1 > 0:
+                            ctrl._check_auto_sign(now=datetime.datetime(y, mo, d, 22, m1 - 1))
+                            self.assertEqual(calls, ["full"])
+
+                        # 到达随机晚补分钟后触发 watchpoints_late
+                        ctrl._check_auto_sign(now=datetime.datetime(y, mo, d, 22, m1))
+                        self.assertEqual(calls, ["full", "watchpoints_late"])
+
+                        # 晚补完成后不再重复触发
+                        storage.save_watchpoints_last_date("943038187", today)
+                        ctrl._check_auto_sign(now=datetime.datetime(y, mo, d, 22, 59))
+                        self.assertEqual(calls, ["full", "watchpoints_late"])
+
+                    # 3) 晚补绝不调用推送接口；失败时早签不锁定当日
+                    sent_pushes = []
+                    with mock.patch.object(botmod, "has_login", return_value=True), \
+                         mock.patch.object(botmod, "get_current_account_stats", return_value={"uid": "943038187"}), \
+                         mock.patch.object(botmod, "get_saved_douyu_cookie", return_value="acf_uid=943038187;"), \
+                         mock.patch.object(botmod, "_send_wechat", side_effect=lambda *a, **k: sent_pushes.append((a, k))), \
+                         mock.patch.object(douyu_sign, "run_daily_sign", return_value={
+                             "ok": False, "message": "fail", "total_ok": 1, "total_fail": 1, "total_skipped": 0,
+                             "results": [{"key": "client", "ok": 1, "fail": 0, "skipped": 0}, {"key": "points", "ok": 0, "fail": 1, "skipped": 0}],
+                         }):
+                        storage.save_sign_last_date("943038187", "2026-01-01")
+                        ctrl.run_daily_sign_async(auto=True, mode="full", now=datetime.datetime(y, mo, d, 0, 10))
+                        for _ in range(30):
+                            if not getattr(ctrl, "_signing", False):
+                                break
+                            time.sleep(0.05)
+                        self.assertEqual(storage.get_saved_sign_last_date("943038187"), "2026-01-01")
+                        self.assertEqual(ctrl._sign_sched_state.get("retry_count"), 1)
+
+                        # 晚补静默执行，零推送
+                        ctrl.run_daily_sign_async(auto=True, mode="watchpoints_late", now=datetime.datetime(y, mo, d, 22, m1))
+                        for _ in range(30):
+                            if not getattr(ctrl, "_signing", False):
+                                break
+                            time.sleep(0.05)
+                        self.assertEqual(sent_pushes, [])
+
+                    # 4) 挂机 complete 推送（brief 与 detail）自动合并当天签到摘要
+                    storage.save_sign_last_summary("943038187", douyu_sign.build_sign_summary({
+                        "total_ok": 4, "total_skipped": 2, "total_fail": 0,
+                        "results": [
+                            {"key": "client", "ok": 1, "skipped": 0, "fail": 0},
+                            {"key": "points", "ok": 0, "skipped": 1, "fail": 0},
+                        ],
+                    }, today))
+                    b = botmod.MagicKnightBot(rid=84452)
+                    b.uid = "943038187"
+                    b.nn = "测试号"
+                    for dmode in ("brief", "detail"):
+                        storage.save_notify_detail_mode(dmode)
+                        captured = []
+                        with mock.patch.object(botmod, "get_current_account_stats", return_value={"uid": "943038187", "battle_count": 10, "rewards_total": {"陪伴印章": 500}}), \
+                             mock.patch.object(botmod, "get_saved_stamp_balance", return_value={"count": 1200}), \
+                             mock.patch.object(botmod, "_send_wechat", side_effect=lambda title, desp, **k: captured.append(desp)):
+                            b._notify_md("魔法骑士完成", "完成", "ok", round_idx=10, event="complete")
+                        self.assertEqual(len(captured), 1)
+                        self.assertIn("每日签到", captured[0])
+                        self.assertIn("4 成功 · 2 跳过", captured[0])
+                finally:
+                    ctrl.shutdown()
+            finally:
+                botmod.DATA_DIR, botmod.CONFIG_FILE, storage.DATA_DIR, storage.CONFIG_FILE = orig
+
+    def test_prop_auto_sign_empty_results_triggers_retry_cooldown(self):
+        """反例 A 回归属性测试：缺 Cookie（results=[]）也必须进入 30 分钟冷却并在 2 次重试后停止空转"""
+        import datetime, douyu_sign
+        st = {}
+        now = datetime.datetime(2026, 12, 25, 0, 46)
+        empty_res = {"ok": False, "message": "缺少斗鱼登录 Cookie", "total_ok": 0, "total_fail": 0, "total_skipped": 0, "results": []}
+        saved_dates = []
+
+        # 初始应触发 full
+        mode, _ = douyu_sign.decide_auto_sign_action(
+            "943038187", now, st, sign_enabled=True, has_login=True,
+            sign_last_date="", watchpoints_enabled=True, watchpoints_last_date="", mono_now=100.0,
+        )
+        self.assertEqual(mode, "full")
+
+        # 第 1 次空结果失败 -> 冷却 1800s，不得锁定当日
+        fail_cnt, msg = douyu_sign.record_auto_sign_outcome(
+            "943038187", "2026-12-25", 0, "full", empty_res, st,
+            auto=True, save_sign_date_fn=lambda u, d: saved_dates.append((u, d)), mono_now=100.0,
+        )
+        self.assertGreaterEqual(fail_cnt, 1)
+        self.assertIn("1/2", msg)
+        self.assertEqual(saved_dates, [])
+
+        # 冷却期内不得再次触发
+        mode, _ = douyu_sign.decide_auto_sign_action(
+            "943038187", now, st, sign_enabled=True, has_login=True,
+            sign_last_date="", watchpoints_enabled=True, watchpoints_last_date="", mono_now=1000.0,
+        )
+        self.assertIsNone(mode)
+
+        # 冷却到期后允许重试（第 2、3 次执行后达到上限，彻底停止空转）
+        douyu_sign.record_auto_sign_outcome("943038187", "2026-12-25", 0, "full", empty_res, st, auto=True, mono_now=1900.0)
+        douyu_sign.record_auto_sign_outcome("943038187", "2026-12-25", 0, "full", empty_res, st, auto=True, mono_now=3800.0)
+        mode, _ = douyu_sign.decide_auto_sign_action(
+            "943038187", now, st, sign_enabled=True, has_login=True,
+            sign_last_date="", watchpoints_enabled=True, watchpoints_last_date="", mono_now=99999.0,
+        )
+        self.assertIsNone(mode)
+
+        # 换号隔离：同日切换到另一账号不得继承旧账号的 retry_count
+        mode, _ = douyu_sign.decide_auto_sign_action(
+            "111222333", now, st, sign_enabled=True, has_login=True,
+            sign_last_date="", watchpoints_enabled=True, watchpoints_last_date="", mono_now=100.0,
+        )
+        self.assertEqual(mode, "full")
+
+        # 晚补空结果同样进入 30 分钟冷却且达到上限后停止空转
+        late_now = datetime.datetime(2026, 12, 25, 23, 5)
+        st_late = {}
+        mode, _ = douyu_sign.decide_auto_sign_action(
+            "943038187", late_now, st_late, sign_enabled=True, has_login=True,
+            sign_last_date="2026-12-25", watchpoints_enabled=True, watchpoints_last_date="", mono_now=100.0,
+        )
+        self.assertEqual(mode, "watchpoints_late")
+        douyu_sign.record_auto_sign_outcome("943038187", "2026-12-25", 23, "watchpoints_late", empty_res, st_late, auto=True, mono_now=100.0)
+        mode, _ = douyu_sign.decide_auto_sign_action(
+            "943038187", late_now, st_late, sign_enabled=True, has_login=True,
+            sign_last_date="2026-12-25", watchpoints_enabled=True, watchpoints_last_date="", mono_now=1000.0,
+        )
+        self.assertIsNone(mode)
+        douyu_sign.record_auto_sign_outcome("943038187", "2026-12-25", 23, "watchpoints_late", empty_res, st_late, auto=True, mono_now=1900.0)
+        douyu_sign.record_auto_sign_outcome("943038187", "2026-12-25", 23, "watchpoints_late", empty_res, st_late, auto=True, mono_now=3800.0)
+        mode, _ = douyu_sign.decide_auto_sign_action(
+            "943038187", late_now, st_late, sign_enabled=True, has_login=True,
+            sign_last_date="2026-12-25", watchpoints_enabled=True, watchpoints_last_date="", mono_now=99999.0,
+        )
+        self.assertIsNone(mode)
+
+    def test_prop_linux_manifests_cover_all_core_py_modules(self):
+        """不变量属性测试：根目录全部核心 .py 模块必须在 linux 更新/镜像/部署清单中保持同步"""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        core_py = sorted(
+            fn for fn in os.listdir(root)
+            if fn.endswith(".py") and not fn.startswith("test_")
+        )
+        self.assertGreaterEqual(len(core_py), 10)
+        for rel in ("linux/update.sh", "linux/Dockerfile", "linux/DEPLOY_FOR_AGENT.md"):
+            with open(os.path.join(root, rel), "r", encoding="utf-8") as f:
+                txt = f.read()
+            missing = [fn for fn in core_py if fn not in txt]
+            self.assertEqual(missing, [], f"{rel} 缺少核心模块: {missing}")
+
+    def test_prop_linux_headless_low_cpu_defaults(self):
+        """Linux 无头低 CPU 属性测试：默认 15 FPS + 等比缩小视口 360x572 + 桌面端不受影响"""
+        # Linux headless 默认启用低帧率与等比缩小视口
+        self.assertEqual(botmod.get_headless_fps_cap(headless=True, platform="linux", env={}), 15)
+        self.assertEqual(botmod.get_effective_viewport(headless=True, platform="linux", env={}), (360, 572))
+        # 自定义与禁用边界
+        self.assertEqual(botmod.get_headless_fps_cap(headless=True, platform="linux", env={"MK_HEADLESS_FPS": "20"}), 20)
+        self.assertEqual(botmod.get_headless_fps_cap(headless=True, platform="linux", env={"MK_HEADLESS_FPS": "1"}), 5)
+        self.assertIsNone(botmod.get_headless_fps_cap(headless=True, platform="linux", env={"MK_HEADLESS_FPS": "0"}))
+        self.assertIsNone(botmod.get_headless_fps_cap(headless=True, platform="linux", env={"MK_HEADLESS_FPS": "60"}))
+        self.assertEqual(botmod.get_effective_viewport(headless=True, platform="linux", env={"MK_HEADLESS_VIEWPORT": "default"}), botmod.DESKTOP_VIEWPORT)
+        self.assertEqual(botmod.get_effective_viewport(headless=True, platform="linux", env={"MK_HEADLESS_VIEWPORT": "400x640"}), (400, 640))
+        # Windows / 非 headless 桌面端不受影响
+        self.assertIsNone(botmod.get_headless_fps_cap(headless=False, platform="linux", env={}))
+        self.assertIsNone(botmod.get_headless_fps_cap(headless=True, platform="win32", env={}))
+        self.assertEqual(botmod.get_effective_viewport(headless=False, platform="linux", env={}), botmod.DESKTOP_VIEWPORT)
+        self.assertEqual(botmod.get_effective_viewport(headless=True, platform="win32", env={}), botmod.DESKTOP_VIEWPORT)
+
+    def test_prop_settings_tabs_sync_with_js(self):
+        """设置页 Tab 不变量：index.html 中所有 #settings-tabs 的 data-tab 必须有对应 pane 且被 switchSettingsTab 覆盖"""
+        import re
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "web", "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(root, "web", "app.js"), "r", encoding="utf-8") as f:
+            js = f.read()
+        m_tabs = re.search(r'id="settings-tabs"[^>]*>(.*?)</div>', html, re.S)
+        self.assertIsNotNone(m_tabs)
+        tabs = re.findall(r'data-tab="([a-z0-9_-]+)"', m_tabs.group(1))
+        self.assertIn("sign", tabs)
+        for t in tabs:
+            self.assertIn(f'id="tab-pane-{t}"', html, f"缺少 #tab-pane-{t}")
+        m_arr = re.search(r'\[([^\]]+)\]\.forEach\(\(t\)\s*=>\s*\{[^}]*tab-pane-', js)
+        self.assertIsNotNone(m_arr, "未找到 switchSettingsTab 中的 tab-pane 列表")
+        js_tabs = re.findall(r'"([a-z0-9_-]+)"', m_arr.group(1))
+        missing = [t for t in tabs if t not in js_tabs]
+        self.assertEqual(missing, [], f"switchSettingsTab 遗漏 Tab: {missing}")
+
 
 if __name__ == "__main__":
     unittest.main()

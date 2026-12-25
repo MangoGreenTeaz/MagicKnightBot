@@ -102,6 +102,8 @@ from storage import (  # noqa: F401
     get_saved_sign_opts, save_sign_opts,
     get_saved_sign_star_allow_follow, save_sign_star_allow_follow,
     get_saved_sign_last_date, save_sign_last_date,
+    get_saved_watchpoints_last_date, save_watchpoints_last_date,
+    get_saved_sign_last_summary, save_sign_last_summary,
     get_saved_star_follow_pending, save_star_follow_pending,
     DEFAULT_SIGN_ENABLED, DEFAULT_SIGN_OPTS, DEFAULT_SIGN_STAR_ALLOW_FOLLOW,
     APP_VERSION, cleanup_old_logs,
@@ -296,6 +298,50 @@ canvas: r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h:
         return None
 
 
+def get_headless_fps_cap(headless=True, platform=None, env=None):
+    """返回无头模式下建议的 Cocos 渲染帧率上限（None 表示不限制）。
+    Linux 无头默认 15 FPS（可通过 MK_HEADLESS_FPS 调整，0/60 为不限制，合法范围 5~60）。
+    """
+    if not headless:
+        return None
+    plat = sys.platform if platform is None else platform
+    environ = os.environ if env is None else env
+    raw = str(environ.get("MK_HEADLESS_FPS") or "").strip()
+    if not raw:
+        return 15 if plat != "win32" else None
+    try:
+        fps = int(raw)
+    except ValueError:
+        return 15 if plat != "win32" else None
+    if fps <= 0 or fps >= 60:
+        return None
+    return max(5, min(59, fps))
+
+
+def get_effective_viewport(headless=False, default_vp=DESKTOP_VIEWPORT, platform=None, env=None):
+    """Linux 无头模式下等比缩小视口至 360x572（像素面积减少 ~48%），大幅降低 SwiftShader CPU 软渲染开销。
+    可通过 MK_HEADLESS_VIEWPORT=WxH 自定义，或设 default 恢复桌面默认尺寸。
+    """
+    if not headless:
+        return tuple(default_vp)
+    plat = sys.platform if platform is None else platform
+    environ = os.environ if env is None else env
+    raw = str(environ.get("MK_HEADLESS_VIEWPORT") or "").strip().lower()
+    if raw == "default":
+        return tuple(default_vp)
+    if "x" in raw:
+        try:
+            w_s, h_s = raw.split("x", 1)
+            w, h = int(w_s), int(h_s)
+            if 240 <= w <= 1920 and 320 <= h <= 1920:
+                return (w, h)
+        except Exception:
+            pass
+    if plat != "win32":
+        return (360, 572)
+    return tuple(default_vp)
+
+
 def launch_persistent(pw, user_data_dir, headless=False, viewport=DESKTOP_VIEWPORT,
                       window_size=DESKTOP_WINDOW_SIZE,
                       device_scale_factor=DESKTOP_DEVICE_SCALE_FACTOR,
@@ -329,9 +375,11 @@ def launch_persistent(pw, user_data_dir, headless=False, viewport=DESKTOP_VIEWPO
                 ]
                 if device_scale_factor:
                     args.append("--force-device-scale-factor=%s" % device_scale_factor)
+                eff_vp = get_effective_viewport(headless=headless, default_vp=viewport)
                 if window_size:
-                    args.append("--window-size=%d,%d" % (int(window_size[0]), int(window_size[1])))
-                vp = None if (no_viewport and not headless) else {"width": int(viewport[0]), "height": int(viewport[1])}
+                    ws = eff_vp if (headless and sys.platform != "win32") else window_size
+                    args.append("--window-size=%d,%d" % (int(ws[0]), int(ws[1])))
+                vp = None if (no_viewport and not headless) else {"width": int(eff_vp[0]), "height": int(eff_vp[1])}
                 ctx = pw.launch_persistent_context(
                     executable_path=exe,
                     user_data_dir=user_data_dir,
@@ -870,6 +918,7 @@ class MagicKnightBot(StrategyMixin):
             except Exception as de:
                 log("[加载诊断] 采集失败: %s" % de)
             raise RuntimeError("Cocos 引擎加载超时（未登录？网络？）")
+        self._apply_headless_fps_cap()
         time.sleep(3)
         if not self.uid:
             for _ in range(3):
@@ -1005,6 +1054,29 @@ const it = j.data.list.find(x => x && (Number(x.id) === 3410 || x.name === '陪�
                     % (stamp_cnt, self.stamp_limit_threshold))
             return eff_w, eff_p
         return w, p
+
+    def _apply_headless_fps_cap(self):
+        fps = get_headless_fps_cap(headless=self.headless)
+        if not fps or self.page is None:
+            return False
+        try:
+            applied = self.page.evaluate(
+                """(fps) => {
+                  try {
+                    if (window.cc && cc.game && typeof cc.game.setFrameRate === 'function') {
+                      cc.game.setFrameRate(fps);
+                      return true;
+                    }
+                  } catch (e) {}
+                  return false;
+                }""",
+                int(fps),
+            )
+            if applied:
+                log("[性能] 无头低耗模式：已将 Cocos 渲染帧率限制为 %d FPS（可通过 MK_HEADLESS_FPS 调整）" % int(fps))
+            return bool(applied)
+        except Exception:
+            return False
 
     def dismiss_notice(self):
         """关掉外层 H5 的停服/活动公告浮层。
@@ -2471,6 +2543,17 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
         except Exception:
             pass
 
+        sign_sum = {}
+        if event == "complete":
+            try:
+                uk = str(self.uid or st.get("uid") or "").strip()
+                if uk and uk != "default":
+                    cand = get_saved_sign_last_summary(uk)
+                    if isinstance(cand, dict) and cand.get("date") == _today_str() and cand.get("summary"):
+                        sign_sum = cand
+            except Exception:
+                sign_sum = {}
+
         if detail_mode == "brief":
             plain_acc = str(self.nn or self.uid or "未知账号").strip()
             lines = [f"账号：{plain_acc}"]
@@ -2492,6 +2575,8 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
                     lines.append(f"陪伴印章：{bal_cnt:,} 枚")
                 elif earned_str:
                     lines.append(f"陪伴印章：{earned_str}")
+                if sign_sum.get("summary"):
+                    lines.append(f"每日签到：{sign_sum['summary']}")
             else:
                 reason = str(summary or "").replace("**", "").replace("`", "").strip()
                 if not reason and error_text:
@@ -2519,6 +2604,11 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
             fields.append(("今日场次", f"**{int(st['battle_count'])}** 场"))
         if stamp_txt:
             fields.append(("陪伴印章", stamp_txt))
+        if sign_sum.get("summary"):
+            s_val = str(sign_sum["summary"])
+            if sign_sum.get("detail"):
+                s_val += f"（{sign_sum['detail']}）"
+            fields.append(("每日签到", s_val))
         fields.append(("时间", f"`{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`"))
         desp = _format_md_report(
             heading=heading,

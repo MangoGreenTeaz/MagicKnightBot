@@ -10,6 +10,8 @@ ExecStart=/usr/bin/python3 /opt/douyu-magic-knight/server_cli.py --web --host 0.
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=10
+Nice=10
+CPUQuota=160%
 Environment=PYTHONUNBUFFERED=1
 
 [Install]

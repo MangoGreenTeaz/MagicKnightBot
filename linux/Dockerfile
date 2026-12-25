@@ -8,7 +8,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY cdp_browser.py injected_js.py qr_login.py notifier.py storage.py strategy.py bot.py desktop_app.py web_server.py server_cli.py /app/
+COPY cdp_browser.py injected_js.py qr_login.py notifier.py douyu_sign.py storage.py strategy.py bot.py desktop_app.py web_server.py server_cli.py /app/
 COPY web /app/web
 COPY game_data /app/game_data
 

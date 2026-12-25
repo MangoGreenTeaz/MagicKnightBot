@@ -633,6 +633,23 @@ class CDPManager:
         ]
         if headless:
             cmd.append("--headless=new")
+            for extra in (
+                "--mute-audio",
+                "--disable-extensions",
+                "--disable-smooth-scrolling",
+                "--disable-default-apps",
+                "--disable-spell-checking",
+                "--disable-notifications",
+                "--disable-breakpad",
+                "--disable-crash-reporter",
+                "--renderer-process-limit=1",
+                "--disable-site-isolation-trials",
+                "--disk-cache-size=16777216",
+                "--media-cache-size=1",
+                "--disable-features=Translate,MediaRouter,OptimizationHints,AudioServiceOutOfProcess,BackForwardCache,SpareRendererForSitePerProcess",
+            ):
+                if extra not in cmd:
+                    cmd.append(extra)
         if sys.platform != "win32":
             for extra in (
                 "--no-sandbox",
@@ -642,6 +659,7 @@ class CDPManager:
                 "--enable-webgl",
                 "--enable-unsafe-swiftshader",
                 "--ignore-gpu-blocklist",
+                "--js-flags=--max-old-space-size=256",
             ):
                 if extra not in cmd:
                     cmd.append(extra)

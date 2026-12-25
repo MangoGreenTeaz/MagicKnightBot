@@ -301,8 +301,8 @@ const acc = state.account; $("sys-account-val").textContent = acc.logged_in
 state.stamp.count !== null && state.stamp.count !== undefined
 ? `${fmtNumComma(state.stamp.count)} 枚`
 : "--"; $("sys-data-dir").textContent = state.dataDir || ""; } function switchSettingsTab(tab) { state.settingsTab = tab; document.querySelectorAll("#settings-tabs .seg-tab").forEach((b) => {
-b.classList.toggle("active", b.dataset.tab === tab); }); ["strategy", "rhythm", "notify", "system", "logs"].forEach((t) => { $(`tab-pane-${t}`).classList.toggle("active", t === tab); }); const isLogs = tab === "logs";
-$("settings-footer-config").classList.toggle("hidden", isLogs); $("settings-footer-logs").classList.toggle("hidden", !isLogs); if (isLogs) { renderDetailLogsFull(); } } function openSettings(defaultTab = "strategy") {
+b.classList.toggle("active", b.dataset.tab === tab); }); ["strategy", "rhythm", "sign", "notify", "system", "logs"].forEach((t) => { const p = $(`tab-pane-${t}`); if (p) p.classList.toggle("active", t === tab); }); const isLogs = tab === "logs";
+$("settings-footer-config").classList.toggle("hidden", isLogs); $("settings-footer-logs").classList.toggle("hidden", !isLogs); if (isLogs) { renderDetailLogsFull(); } } function openSettings(defaultTab = "sign") {
 populateSettingsForm(); switchSettingsTab(defaultTab); $("settings-backdrop").classList.remove("hidden"); } function closeSettings() { $("settings-backdrop").classList.add("hidden"); } async function saveSettings() {
 const ridRaw = ($("set-rid").value || "").trim(); if (ridRaw && (!/^\d+$/.test(ridRaw) || parseInt(ridRaw, 10) <= 0)) { await showDialog({ title: "输入错误", message: "直播间号必须是大于 0 的纯数字（留空则使用默认 84452）", showCancel: false });
 return; } const mode = document.querySelector("#set-combat-mode .seg-opt.active")?.dataset.val || "limit_dmg"; const gStrat = $("set-global-strategy").value; let skStrat = $("set-skill-strategy").value;
@@ -459,7 +459,7 @@ await api()?.refresh_stamp_balance(); }; const _runSignNow = async () => {
 };
 if ($("btn-quick-sign")) $("btn-quick-sign").onclick = _runSignNow;
 if ($("btn-run-sign-now")) $("btn-run-sign-now").onclick = _runSignNow;
-$("btn-open-settings").onclick = () => openSettings("strategy"); $("round-mode-select").onchange = async () => { const mode = $("round-mode-select").value;
+$("btn-open-settings").onclick = () => openSettings("sign"); $("round-mode-select").onchange = async () => { const mode = $("round-mode-select").value;
 state.config.round_mode = mode; renderConsole(); await api()?.save_round_config(mode, parseInt($("custom-rounds-input").value, 10) || 1); }; $("custom-rounds-input").onchange = async () => {
 const cnt = Math.max(1, parseInt($("custom-rounds-input").value, 10) || 1); $("custom-rounds-input").value = cnt; state.config.custom_rounds = cnt; await api()?.save_round_config($("round-mode-select").value, cnt); };
 $("btn-battle-history").onclick = openBattleHistory; $("btn-copy-summary").onclick = () => { const txt = state.summaryLogs.map((e) => (e.ts ? `${e.ts}  ${e.text}` : e.text)).join("\n"); copyText(txt, "已复制主界面运行日志"); };

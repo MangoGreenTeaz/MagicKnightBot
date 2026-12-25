@@ -21,7 +21,7 @@ mkdir -p "$BACKUP_DIR"
 
 CODE_FILES=(
   bot.py injected_js.py qr_login.py cdp_browser.py storage.py strategy.py
-  notifier.py desktop_app.py web_server.py server_cli.py
+  notifier.py douyu_sign.py desktop_app.py web_server.py server_cli.py
   requirements.txt .env.example
 )
 
@@ -70,7 +70,7 @@ else
 fi
 
 echo "=== [3/6] 校验 Python 语法 ==="
-python3 -m py_compile bot.py injected_js.py qr_login.py cdp_browser.py storage.py strategy.py notifier.py desktop_app.py web_server.py server_cli.py
+python3 -m py_compile bot.py injected_js.py qr_login.py cdp_browser.py storage.py strategy.py notifier.py douyu_sign.py desktop_app.py web_server.py server_cli.py
 echo "PY_COMPILE_OK"
 
 echo "=== [4/6] 同步 systemd 服务并重启 ==="
