@@ -1,5 +1,5 @@
 (() => { "use strict"; const REWARD_ALIAS = { "个人额外亲密度buff": "亲密度加成", }; const CORE_REWARD_ORDER = [
-"陪伴印章", "英雄碎片", "装备宝箱", "骑士币", "个人额外亲密度buff", "鱼丸", "鱼翅", "抽奖箱", ]; const GLOBAL_LABELS = { default: "默认", weekly_perm_optimal: "成就双修", custom: "自定义", }; const SKILL_LABELS = { default: "默认",
+"陪伴印章", "鱼丸", "个人额外亲密度buff", "英雄碎片", "装备宝箱", "骑士币", "鱼翅", "抽奖箱", ]; const GLOBAL_LABELS = { default: "默认", weekly_perm_optimal: "成就双修", custom: "自定义", }; const SKILL_LABELS = { default: "默认",
 weekly_achievement: "周成就优先", weekly_perm_optimal: "周成就+永久接力", }; const HERO_LABELS = { default: "不切换", achievement_priority: "成就优先", }; const MODE_LABELS = { limit_dmg: "限伤", god: "无敌", }; const state = { config: {},
 account: { logged_in: false, uid: "", nickname: "未登录", avatar_uri: "" }, stamp: { count: null, warn: false, refreshing: false, cooldownUntil: 0 }, run: { status: "idle", // idle | running | resting | error
 statusText: "未运行", roundIdx: 0, roundsTotal: 0, stopAfterRequested: false, elapsedSec: 0, restRatio: 0, hud: { active: false, remaining: "--:--", kills: "0", coins: "0", hp: "0", maxHp: 0 }, },
@@ -78,8 +78,31 @@ const text = target.getAttribute("data-tip"); if (!text) return; tip.textContent
 if (tip.classList.contains("hidden")) return; positionTooltip(e, tip); }); document.addEventListener("mouseout", (e) => { if (e.target.closest("[data-tip]")) { tip.classList.add("hidden"); } }); }
 function positionTooltip(e, tip) { const pad = 12; const rect = tip.getBoundingClientRect(); let x = e.clientX + 12; let y = e.clientY + 14; if (x + rect.width > window.innerWidth - pad) {
 x = Math.max(pad, e.clientX - rect.width - 10); } if (y + rect.height > window.innerHeight - pad) { y = Math.max(pad, e.clientY - rect.height - 10); } tip.style.left = `${x}px`; tip.style.top = `${y}px`; }
-async function copyText(text, okMsg = "已复制到剪贴板") { if (!text) { showToast("暂无可复制的内容"); return; } try { await navigator.clipboard.writeText(text); showToast(okMsg); } catch (_) { const a = api(); if (a) {
-await a.copy_to_clipboard(text); showToast(okMsg); } } } const EYE_OPEN_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+async function copyText(text, okMsg = "已复制到剪贴板") {
+  if (!text) { showToast("暂无可复制的内容"); return; }
+  if (navigator.clipboard && window.isSecureContext) {
+    try { await navigator.clipboard.writeText(text); showToast(okMsg); return; } catch (_) {}
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (ok) { showToast(okMsg); return; }
+  } catch (_) {}
+  if (!window.__MK_WEB_MODE__) {
+    const a = api();
+    if (a) {
+      try { await a.copy_to_clipboard(text); showToast(okMsg); return; } catch (_) {}
+    }
+  }
+  showToast("复制失败，请检查浏览器权限或手动选中复制");
+} const EYE_OPEN_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>';
 const EYE_OFF_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
 function fmtNextScheduleTime() {
   const now = new Date();
@@ -154,8 +177,7 @@ CORE_REWARD_ORDER.forEach((k) => { if ((Number(tot[k]) || 0) > 0) items.push([k,
 empty.className = "rewards-empty"; empty.textContent = (state.stats.battle_count || 0) > 0 ? "今日暂无收益" : "今日暂无收益（点击左侧查看历史战报）"; flow.appendChild(empty); return; } items.forEach(([name, val]) => { const pill = document.createElement("div"); pill.className = "reward-pill";
 const formatted = `+${fmtNumComma(val)}`; pill.setAttribute("data-tip", `${name} · 今日新增 ${formatted}`); const iconUri = state.icons.reward_icons[name]; if (iconUri) { const img = document.createElement("img");
 img.className = "reward-ico-18"; img.src = iconUri; img.alt = dispRewardName(name); pill.appendChild(img); } else { const lbl = document.createElement("span"); lbl.style.fontSize = "12px";
-lbl.style.color = "var(--text-sub)"; lbl.textContent = dispRewardName(name); pill.appendChild(lbl); } const valEl = document.createElement("span"); valEl.className = "reward-val mono";
-if (name === "陪伴印章") valEl.classList.add("stamp"); else if (name === "英雄碎片") valEl.classList.add("frag"); valEl.textContent = formatted; pill.appendChild(valEl); flow.appendChild(pill); }); } function renderHudLeft() {
+lbl.style.color = "var(--text-sub)"; lbl.textContent = dispRewardName(name); pill.appendChild(lbl); } const valEl = document.createElement("span"); const rCls = rewardBadgeClass(name); if (rCls) pill.classList.add(rCls); valEl.className = rCls ? `reward-val mono ${rCls}` : "reward-val mono"; valEl.textContent = formatted; pill.appendChild(valEl); flow.appendChild(pill); }); } function renderHudLeft() {
 const el = $("hud-left"); const run = state.run; if (run.hud.active && run.status === "running") { const hpVal = parseFloat(String(run.hud.hp).replace(/[^\d.]/g, "")) || 0; const maxHp = run.hud.maxHp || hpVal;
 const hpLow = maxHp > 0 && hpVal / maxHp < 0.3; el.innerHTML = `
 <div class="hud-metrics">
@@ -292,7 +314,7 @@ notify_pushplus_channel: $("set-notify-pushplus-channel").value || "cmcc",
 notify_detail_mode: $("set-notify-detail-mode").value === "brief" ? "brief" : "detail",
 notify_on_complete: $("set-notify-complete").checked, notify_on_error: $("set-notify-error").checked, auto_schedule_enabled: $("set-auto-schedule").checked, };
 const res = await api()?.save_config(payload); if (res && res.config) { state.config = res.config; if (typeof res.stamp_warn === "boolean") state.stamp.warn = res.stamp_warn; renderHeader(); renderConsole();
-closeSettings(); showToast("设置已保存"); } } function rewardBadgeClass(name) { if (name === "陪伴印章") return "stamp"; if (name === "英雄碎片") return "frag"; if (name === "个人额外亲密度buff") return "rose"; return ""; }
+closeSettings(); showToast("设置已保存"); } } function rewardBadgeClass(name) { if (name === "陪伴印章") return "stamp"; if (name === "鱼丸") return "orange"; if (name === "个人额外亲密度buff") return "rose"; return ""; }
 function renderRewardFlowBadges(container, rewDict, small = false) { container.innerHTML = ""; const entries = Object.entries(rewDict || {}).filter(([, v]) => (Number(v) || 0) > 0); if (entries.length === 0) {
 const empty = document.createElement("span"); empty.style.fontSize = "12px"; empty.style.color = "var(--text-dim)"; empty.textContent = small ? "无奖励" : "暂无收益"; container.appendChild(empty); return; }
 entries.sort((a, b) => { const ia = CORE_REWARD_ORDER.indexOf(a[0]); const ib = CORE_REWARD_ORDER.indexOf(b[0]); if (ia !== -1 && ib !== -1) return ia - ib; if (ia !== -1) return -1; if (ib !== -1) return 1;

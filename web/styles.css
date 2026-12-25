@@ -145,10 +145,17 @@ html, body { width: 100%; height: 100%; background: var(--bg-window); color: var
 .rewards-empty { font-size: 12.5px; color: var(--text-dim); }
 .reward-pill { height: 36px; padding: 0 12px; border-radius: 8px; background: var(--bg-soft); border: 1px solid #E8EDF3; display: inline-flex; align-items: center; gap: 6px; transition: background-color 0.15s ease; }
 .reward-pill:hover { background: var(--bg-soft-hover); }
+.reward-pill.stamp { background: var(--success-soft); border-color: #BBF7D0; }
+.reward-pill.stamp:hover { background: #DCFCE7; }
+.reward-pill.orange { background: #FFF7ED; border-color: #FED7AA; }
+.reward-pill.orange:hover { background: #FFEDD5; }
+.reward-pill.rose { background: var(--rose-soft); border-color: #FECDD3; }
+.reward-pill.rose:hover { background: #FFE4E6; }
 .reward-ico-18 { width: 18px; height: 18px; object-fit: contain; flex-shrink: 0; }
 .reward-val { font-size: 13px; font-weight: 600; color: var(--text-title); }
 .reward-val.stamp { color: var(--success); }
-.reward-val.frag { color: var(--primary); }
+.reward-val.orange { color: #EA580C; }
+.reward-val.rose { color: var(--rose); }
 .log-card { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .log-toolbar { height: 44px; padding: 0 16px; border-bottom: 1px solid var(--divider); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; }
 .hud-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -292,7 +299,7 @@ html, body { width: 100%; height: 100%; background: var(--bg-window); color: var
 .hist-summary-flow { display: flex; flex-wrap: wrap; gap: 6px; }
 .hist-pill { padding: 4px 8px; border-radius: 6px; background: var(--bg-pill); color: var(--text-body); font-size: 11.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .hist-pill.stamp { background: var(--success-soft); color: var(--success-text); }
-.hist-pill.frag { background: var(--primary-soft); color: var(--primary-hover); }
+.hist-pill.orange { background: #FFF7ED; color: #C2410C; }
 .hist-pill.rose { background: var(--rose-soft); color: var(--rose); }
 .hist-ico-14 { width: 14px; height: 14px; object-fit: contain; }
 .hist-table-card { flex: 1; min-height: 0; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
@@ -309,7 +316,7 @@ html, body { width: 100%; height: 100%; background: var(--bg-window); color: var
 .hist-row-rewards { display: flex; flex-wrap: wrap; gap: 4px 6px; }
 .hist-badge-sm { padding: 2px 8px; border-radius: 6px; background: var(--bg-pill); color: var(--text-body); font-size: 11.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; }
 .hist-badge-sm.stamp { background: var(--success-soft); color: var(--success-text); }
-.hist-badge-sm.frag { background: var(--primary-soft); color: var(--primary-hover); }
+.hist-badge-sm.orange { background: #FFF7ED; color: #C2410C; }
 .hist-badge-sm.rose { background: var(--rose-soft); color: var(--rose); }
 .hist-empty { padding: 44px 16px; text-align: center; font-size: 13px; color: var(--text-dim); }
 .hist-footer { height: 52px; justify-content: flex-end; }
