@@ -465,17 +465,37 @@ class AppController:
             self._check_hourly_auto_schedule()
             self._stop_event.wait(0.2)
 
+    def _reset_schedule_lock(self):
+        self._schedule_done_date = None
+        self._schedule_zero_hits = 0
+        self._schedule_zero_date = None
+        self._emit_ui({"schedule_done_today": False})
+
     def _check_hourly_auto_schedule(self, now=None):
-        """每小时第 05 分（00:05~23:05）检查：优先查询服务端剩余免费体力，查不到时按本地场次兜底"""
+        """每小时第 05 分（00:05~23:05）检查：
+        - 服务端剩余体力 0 且今日记录 >= 10 局：立刻锁定今日完成，明日 00:05 恢复；
+        - 服务端剩余体力 0 且今日记录 < 10 局：连续确认 2 次仍为 0 后才锁定今日完成（防偶发抖动）；
+        - 跨天、手动开局或换号时自动解除锁定。
+        """
         if not botmod.get_saved_auto_schedule_enabled():
             return
         cur = now or datetime.datetime.now()
+        today_key = cur.strftime("%Y-%m-%d")
+        if getattr(self, "_schedule_zero_date", None) != today_key:
+            self._schedule_zero_date = today_key
+            self._schedule_zero_hits = 0
+        if getattr(self, "_schedule_done_date", None) not in (None, today_key):
+            self._schedule_done_date = None
+            self._emit_ui({"schedule_done_today": False})
         if cur.minute != 5:
             return
-        slot = (cur.strftime("%Y-%m-%d"), cur.hour)
+        slot = (today_key, cur.hour)
         if slot == self._last_schedule_slot:
             return
         self._last_schedule_slot = slot
+
+        if getattr(self, "_schedule_done_date", None) == today_key:
+            return
 
         if self.running or self.logging_in:
             return
@@ -483,20 +503,39 @@ class AppController:
             self._log("[定时挂机] %02d:05 检查：未检测到登录态或浏览器，跳过本次" % cur.hour, "dim")
             return
 
+        st = botmod.get_current_account_stats()
+        battle_cnt = int((st or {}).get("battle_count") or 0)
+        limit = int(getattr(botmod, "DEFAULT_DAILY_FREE_LIMIT", 10))
         raw_rid = botmod.get_saved_rid()
         rid = int(raw_rid) if (raw_rid and raw_rid.isdigit() and int(raw_rid) > 0) else botmod.DEFAULT_RID
         free_left = botmod.query_free_left_http(rid=rid)
         if free_left is not None:
             if free_left <= 0:
-                self._log("[定时挂机] %02d:05 检查：服务端剩余免费体力 0，跳过本次自动开局" % cur.hour, "dim")
+                if battle_cnt >= limit:
+                    self._schedule_done_date = today_key
+                    self._schedule_zero_hits = 0
+                    self._emit_ui({"schedule_done_today": True})
+                    self._log("[定时挂机] %02d:05 检查：服务端剩余 0（今日已打 %d/%d 局），今日不再重复检查，明日 00:05 自动恢复" % (cur.hour, battle_cnt, limit), "dim")
+                    return
+                hits = int(getattr(self, "_schedule_zero_hits", 0) or 0) + 1
+                self._schedule_zero_hits = hits
+                if hits >= 2:
+                    self._schedule_done_date = today_key
+                    self._emit_ui({"schedule_done_today": True})
+                    self._log("[定时挂机] %02d:05 检查：服务端剩余 0（今日记录 %d/%d 局，第 %d/2 次确认），今日不再重复检查，明日 00:05 自动恢复" % (cur.hour, battle_cnt, limit, hits), "dim")
+                else:
+                    self._log("[定时挂机] %02d:05 检查：服务端剩余 0（今日记录 %d/%d 局，第 %d/2 次确认），下个整点再确认一次" % (cur.hour, battle_cnt, limit, hits), "dim")
                 return
+            self._schedule_zero_hits = 0
+            self._schedule_done_date = None
+            self._emit_ui({"schedule_done_today": False})
             self._log("[定时挂机] %02d:05 检查：服务端剩余免费体力 %d，自动开启挂机…" % (cur.hour, free_left), "sys")
         else:
-            st = botmod.get_current_account_stats()
-            battle_cnt = int(st.get("battle_count") or 0)
-            limit = int(getattr(botmod, "DEFAULT_DAILY_FREE_LIMIT", 10))
             if battle_cnt >= limit:
-                self._log("[定时挂机] %02d:05 检查：今日已完成 %d/%d 局（离线兜底），跳过本次自动开局" % (cur.hour, battle_cnt, limit), "dim")
+                self._schedule_done_date = today_key
+                self._schedule_zero_hits = 0
+                self._emit_ui({"schedule_done_today": True})
+                self._log("[定时挂机] %02d:05 检查：今日已完成 %d/%d 局（离线兜底），今日不再重复检查，明日 00:05 自动恢复" % (cur.hour, battle_cnt, limit), "dim")
                 return
             self._log("[定时挂机] %02d:05 检查：今日已打 %d/%d 局（未查到服务端体力），自动开启挂机…" % (cur.hour, battle_cnt, limit), "sys")
 
@@ -532,6 +571,7 @@ class AppController:
         if not botmod.has_login():
             self._log("[拦截] 未检测到斗鱼登录态，请先点击右上角「登录斗鱼」完成登录", "warn")
             return {"ok": False, "title": "未登录", "message": "当前尚未登录斗鱼账号，请先点击右上角完成登录后再开始挂机！"}
+        self._reset_schedule_lock()
 
         raw_rid = botmod.get_saved_rid()
         used_default_rid = False
@@ -875,6 +915,7 @@ class AppController:
             pass
         botmod.clear_profile_cookie_files(botmod.PROFILE)
         self._stamp_warn_active = False
+        self._reset_schedule_lock()
         return {
             "ok": True,
             "account": self.get_account_dict(),
@@ -915,6 +956,7 @@ class BridgeAPI:
             "stats": botmod.get_current_account_stats(),
             "icons": self._ctrl._icons_cache,
             "data_dir": botmod.DATA_DIR,
+            "schedule_done_today": bool(getattr(self._ctrl, "_schedule_done_date", None) == botmod._today_str()),
             "summary_logs": list(self._ctrl.summary_logs),
             "debug_logs": list(self._ctrl.debug_logs),
         }

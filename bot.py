@@ -97,6 +97,7 @@ from storage import (  # noqa: F401
     set_current_account, _build_stats_view, get_current_account_stats, get_available_stats_dates,
     get_account_stats_by_date, record_battle_stats, record_source_rewards, get_saved_stamp_balance, save_stamp_balance,
     get_saved_douyu_cookie, save_douyu_cookie, clear_profile_cookie_files,
+    get_saved_last_cookie_renew_ts, save_last_cookie_renew_ts,
     APP_VERSION, cleanup_old_logs,
 )
 
@@ -766,9 +767,68 @@ class MagicKnightBot(StrategyMixin):
         except Exception:
             pass
 
-    def open_panel(self):
+    SESSION_RENEW_INTERVAL_SEC = 48 * 3600  # 每 48 小时自动静默访问首页续签一次（实测可刷新 14 个核心 Cookie 至约 6 天）
+
+    def _refresh_douyu_session_via_browser(self, reason=""):
+        """静默访问斗鱼首页触发 passport.douyu.com 的 LTP0 长效通行证重新签发 www.douyu.com 登录 Cookie。"""
+        pg = getattr(self, "page", None)
+        ctx = getattr(self, "ctx", None)
+        if not pg or not ctx:
+            return False
+        self._session_renew_tried = True
+        log("[Cookie续签] 正在访问斗鱼首页自动续签登录态%s..." % (f"（{reason}）" if reason else ""))
+        try:
+            pg.goto("https://www.douyu.com/", wait_until="domcontentloaded", timeout=30000)
+            time.sleep(5)
+            import urllib.parse
+            cks = ctx.cookies("https://www.douyu.com") or []
+            ck_map = {c.get("name"): c.get("value") for c in cks if c.get("name")}
+            ck_uid = str(ck_map.get("acf_uid") or "").strip()
+            ck_nn = urllib.parse.unquote(str(ck_map.get("acf_nickname") or ck_map.get("acf_username") or "")).strip()
+            if ck_uid:
+                self.uid = ck_uid
+                if ck_nn:
+                    self.nn = ck_nn
+                set_current_account(self.uid, self.nn)
+                ck_header = "; ".join(f"{c.get('name')}={c.get('value')}" for c in cks if c.get("name"))
+                if ck_header:
+                    save_douyu_cookie(ck_uid, ck_header)
+                save_last_cookie_renew_ts(time.time(), uid=ck_uid)
+                log("[Cookie续签] 自动续签成功（uid=%s，共 %d 项 Cookie）" % (ck_uid, len(cks)))
+                return True
+            log("[Cookie续签] 访问首页后仍未检测到 acf_uid（可能 LTP0 已失效，需重新扫码）")
+            return False
+        except Exception as e:
+            log("[Cookie续签] 自动续签失败: %s" % str(e)[:100])
+            return False
+
+    def _maybe_proactive_cookie_renew(self):
+        """距上次续签 >= 48 小时或浏览器缺少 acf_uid 时，提前静默续签一次。"""
+        if getattr(self, "_session_renew_tried", False):
+            return False
+        try:
+            cur_cks = self.ctx.cookies("https://www.douyu.com") or []
+            cur_uid = ""
+            for c in cur_cks:
+                if c.get("name") == "acf_uid" and c.get("value"):
+                    cur_uid = str(c.get("value")).strip()
+                    break
+            target_uid = str(self.uid or cur_uid or "").strip()
+            last_ts = get_saved_last_cookie_renew_ts(uid=target_uid or None)
+            due = (last_ts <= 0) or ((time.time() - last_ts) >= self.SESSION_RENEW_INTERVAL_SEC)
+            has_uid = bool(cur_uid)
+            if due or not has_uid:
+                reason = "距上次续签已满 48 小时" if (due and has_uid) else "浏览器内缺少 acf_uid"
+                return self._refresh_douyu_session_via_browser(reason=reason)
+        except Exception:
+            pass
+        return False
+
+    def open_panel(self, _is_retry=False):
         pg = self.page
-        self._ensure_browser_login_cookies()
+        if not _is_retry:
+            self._ensure_browser_login_cookies()
+            self._maybe_proactive_cookie_renew()
         log("[关键步骤] 打开游戏面板: %s" % self.panel_url)
         pg.goto(self.panel_url, wait_until="domcontentloaded", timeout=60000)
         fit_desktop_viewport(pg)
@@ -780,6 +840,9 @@ class MagicKnightBot(StrategyMixin):
             except Exception:
                 pass
         else:
+            if not _is_retry and not getattr(self, "_session_renew_tried", False):
+                if self._refresh_douyu_session_via_browser(reason="面板加载超时兜底重试"):
+                    return self.open_panel(_is_retry=True)
             try:
                 diag = pg.evaluate("""() => {
                   const gl = (() => {
@@ -824,6 +887,9 @@ class MagicKnightBot(StrategyMixin):
         except Exception:
             body_txt = ""
         if "用户未登录" in body_txt or not self.uid:
+            if not _is_retry and not getattr(self, "_session_renew_tried", False):
+                if self._refresh_douyu_session_via_browser(reason="检测到未登录兜底重试"):
+                    return self.open_panel(_is_retry=True)
             raise RuntimeError("斗鱼未登录或登录态已失效，请先点击「登录斗鱼」扫码登录")
         log("[状态变更] 面板就绪（uid=%s, nn=%s, free=%s, coin=%s）"
             % (self.uid, self.nn, self.free_left, self.coin))

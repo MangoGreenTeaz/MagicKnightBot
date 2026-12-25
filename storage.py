@@ -44,7 +44,7 @@ def _cfg_attr(name, default):
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 STATS_FILE = os.path.join(DATA_DIR, "daily_stats.json")
 AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
-APP_VERSION = "v0.0.5"
+APP_VERSION = "v0.0.6"
 
 
 def cleanup_old_logs(log_dir=None, keep_days=14):
@@ -302,6 +302,39 @@ def get_saved_notify_detail_mode():
 def save_notify_detail_mode(mode):
     m = str(mode or DEFAULT_NOTIFY_DETAIL_MODE).strip().lower()
     return update_config({"notify_detail_mode": m if m in ("brief", "detail") else DEFAULT_NOTIFY_DETAIL_MODE})
+
+def get_saved_last_cookie_renew_ts(uid=None):
+    cfg = _load_config_ro()
+    uk = str(uid or "").strip()
+    if uk == "default":
+        uk = ""
+    by_uid = cfg.get("cookie_renew_ts")
+    if isinstance(by_uid, dict) and uk:
+        raw = by_uid.get(uk)
+    elif uk:
+        # 兼容旧版未按 uid 隔离的标量字段：指定 uid 时若字典无记录则返回 0，避免串号跳过续签
+        raw = 0.0
+    else:
+        raw = cfg.get("last_cookie_renew_ts")
+    try:
+        v = float(raw or 0.0)
+        return v if (math.isfinite(v) and v > 0) else 0.0
+    except Exception:
+        return 0.0
+
+def save_last_cookie_renew_ts(ts, uid=None):
+    try:
+        v = float(ts)
+        val = round(v, 3) if (math.isfinite(v) and v > 0) else 0.0
+        uk = str(uid or "").strip()
+        if uk and uk != "default":
+            cur = _load_config_ro().get("cookie_renew_ts")
+            nxt = dict(cur) if isinstance(cur, dict) else {}
+            nxt[uk] = val
+            return update_config({"cookie_renew_ts": nxt})
+        return update_config({"last_cookie_renew_ts": val})
+    except Exception:
+        return False
 
 def save_rid(rid):
     val = str(rid or "").strip()

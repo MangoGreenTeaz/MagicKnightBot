@@ -739,13 +739,15 @@ class TestPropertiesAndInvariants(unittest.TestCase):
             ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 21, 1, 4, 59))
             self.assertEqual(started, [])
 
-            # 3) 服务端剩余体力为 0，即使本地场次很少也跳过
+            # 3) 服务端剩余体力为 0 且今日记录 < 10 局：需连续 2 次确认才锁定当日
             botmod.query_free_left_http = lambda rid=None: 0
             botmod.get_current_account_stats = lambda: {"battle_count": 2}
             ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 21, 1, 5, 0))
             self.assertEqual(started, [])
+            self.assertIsNone(getattr(ctrl, "_schedule_done_date", None))
 
-            # 4) 服务端剩余体力 > 0，即使本地已打 10 局也自动触发且同小时不重复
+            # 4) 次日/重置当日完成标记后：服务端剩余体力 > 0，即使本地已打 10 局也自动触发且同小时不重复
+            ctrl._reset_schedule_lock()
             botmod.query_free_left_http = lambda rid=None: 5
             botmod.get_current_account_stats = lambda: {"battle_count": 10}
             ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 21, 2, 5, 0))
@@ -1563,6 +1565,94 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         p._send = _fake_send
         p.reload(wait_until="domcontentloaded", timeout=5000)
         self.assertEqual(sent, [("Page.reload", {})])
+
+    def test_prop_cookie_renew_and_schedule_daily_stop(self):
+        """按 uid 隔离的 48h 自动续签 + 定时挂机(>=10局立刻锁/<10局二次确认锁) + 换号/次日解锁"""
+        import datetime as _dt
+        import time as _t
+        import desktop_app
+
+        # 1) _maybe_proactive_cookie_renew: 按 uid 独立判断 48h 间隔，串号不会跳过续签
+        b = botmod.MagicKnightBot()
+        b.uid = "222"
+        calls = []
+        b._refresh_douyu_session_via_browser = lambda reason="": calls.append(reason) or True
+        orig_ts = botmod.get_saved_last_cookie_renew_ts
+
+        class _FakeCtx:
+            def cookies(self, _url=None):
+                return [{"name": "acf_uid", "value": "222"}]
+        b.ctx = _FakeCtx()
+        try:
+            # uid=111 刚续签过，但 uid=222 没续签过 -> 仍应触发
+            ts_map = {"111": _t.time() - 600}
+            botmod.get_saved_last_cookie_renew_ts = lambda uid=None: ts_map.get(str(uid or ""), 0.0)
+            b._maybe_proactive_cookie_renew()
+            self.assertEqual(len(calls), 1)
+            # uid=222 刚刚续签过 -> 跳过
+            ts_map["222"] = _t.time() - 600
+            b._maybe_proactive_cookie_renew()
+            self.assertEqual(len(calls), 1)
+            # uid=222 超过 48h -> 再次触发
+            ts_map["222"] = _t.time() - 49 * 3600
+            b._maybe_proactive_cookie_renew()
+            self.assertEqual(len(calls), 2)
+        finally:
+            botmod.get_saved_last_cookie_renew_ts = orig_ts
+
+        # 2) _check_hourly_auto_schedule:
+        #    a) 今日已打 10 局 & free=0 -> 第 1 次立即锁定当日，次日 00:05 恢复
+        #    b) 今日只打 3 局 & free=0 -> 第 1 次不锁，第 2 次才锁，换号/reset 后立即解锁
+        ctrl = desktop_app.AppController()
+        orig_en = botmod.get_saved_auto_schedule_enabled
+        orig_hl = botmod.has_login
+        orig_q = botmod.query_free_left_http
+        orig_ch = botmod.CHROME
+        orig_st = botmod.get_current_account_stats
+        q_calls = []
+        battle_cnt_box = [10]
+        try:
+            botmod.get_saved_auto_schedule_enabled = lambda: True
+            botmod.has_login = lambda: True
+            botmod.CHROME = "fake_chrome"
+            botmod.get_current_account_stats = lambda: {"battle_count": battle_cnt_box[0]}
+            botmod.query_free_left_http = lambda rid=None: (q_calls.append(rid), 0)[1]
+            ctrl.running = False
+            ctrl.logging_in = False
+
+            # a) >=10 局：1 次锁定
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 25, 11, 5, 0))
+            self.assertEqual(len(q_calls), 1)
+            self.assertEqual(ctrl._schedule_done_date, "2026-12-25")
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 25, 12, 5, 0))
+            self.assertEqual(len(q_calls), 1)
+
+            # b) 次日 00:05 自动恢复；<10 局需连续 2 次确认
+            battle_cnt_box[0] = 3
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 26, 0, 5, 0))
+            self.assertEqual(len(q_calls), 2)
+            self.assertIsNone(ctrl._schedule_done_date)
+            self.assertEqual(ctrl._schedule_zero_hits, 1)
+
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 26, 1, 5, 0))
+            self.assertEqual(len(q_calls), 3)
+            self.assertEqual(ctrl._schedule_done_date, "2026-12-26")
+
+            # 第 3 小时应被锁定跳过
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 26, 2, 5, 0))
+            self.assertEqual(len(q_calls), 3)
+
+            # 换号/手动重置锁后立即恢复
+            ctrl._reset_schedule_lock()
+            ctrl._check_hourly_auto_schedule(_dt.datetime(2026, 12, 26, 3, 5, 0))
+            self.assertEqual(len(q_calls), 4)
+        finally:
+            botmod.get_saved_auto_schedule_enabled = orig_en
+            botmod.has_login = orig_hl
+            botmod.query_free_left_http = orig_q
+            botmod.CHROME = orig_ch
+            botmod.get_current_account_stats = orig_st
+            ctrl.shutdown()
 
 
 if __name__ == "__main__":

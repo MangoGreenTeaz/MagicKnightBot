@@ -130,7 +130,11 @@ const schBadge = $("schedule-badge");
 if (schBadge) {
   const showSch = run.status === "idle" && Boolean(cfg.auto_schedule_enabled);
   schBadge.classList.toggle("hidden", !showSch);
-  if (showSch) $("schedule-badge-text").textContent = `定时值守 · 下次 ${fmtNextScheduleTime()}`;
+  if (showSch) {
+    $("schedule-badge-text").textContent = state.scheduleDoneToday
+      ? "今日已完成 · 明日 00:05"
+      : `定时值守 · 下次 ${fmtNextScheduleTime()}`;
+  }
 }
 $("elapsed-time").textContent = fmtElapsed(run.elapsedSec); const track = $("rest-progress-track"); const fill = $("rest-progress-fill");
 if (run.status === "resting") { track.classList.remove("hidden"); const pct = Math.max(0, Math.min(100, (run.restRatio || 0) * 100)); fill.style.width = `${pct.toFixed(1)}%`; } else { track.classList.add("hidden");
@@ -337,7 +341,7 @@ if (batch.debug_logs && batch.debug_logs.length) { appendDetailLogs(batch.debug_
 const prevStamp = state.stamp.count; state.stats = batch.stats.stats || state.stats; if (batch.stats.stamp_count !== undefined) { state.stamp.count = batch.stats.stamp_count; }
 if (typeof batch.stats.stamp_warn === "boolean") { state.stamp.warn = batch.stats.stamp_warn; } state.stamp.refreshing = false; renderHeader(); renderRewards();
 if (prevStamp !== null && state.stamp.count !== null && prevStamp !== state.stamp.count) { const el = $("stamp-count"); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1400); } }
-if (batch.account) { state.account = batch.account; renderHeader(); } if (batch.qr_login) { renderQrLoginState(batch.qr_login); } if (batch.claim_done === "daily") { state.claimingDaily = false; const btn = $("btn-claim-daily"); btn.disabled = false;
+if (batch.account) { state.account = batch.account; renderHeader(); } if (typeof batch.schedule_done_today === "boolean") { state.scheduleDoneToday = batch.schedule_done_today; renderConsole(); } if (batch.qr_login) { renderQrLoginState(batch.qr_login); } if (batch.claim_done === "daily") { state.claimingDaily = false; const btn = $("btn-claim-daily"); btn.disabled = false;
 btn.querySelector("span").textContent = "领取每日任务"; } else if (batch.claim_done === "ach") { state.claimingAch = false; const btn = $("btn-claim-ach"); btn.disabled = false;
 btn.querySelector("span").textContent = "领取成就奖励"; } if (batch.push_test_done) { resetTestPushButtons(); } if (batch.toast) { showToast(batch.toast); } if (batch.dialog) {
 showDialog({ title: batch.dialog.title || "提示", message: batch.dialog.message || "", showCancel: false }); } }; function bindEvents() { initTooltips(); initCustomSelects(); $("btn-account").onclick = (e) => { e.stopPropagation();
@@ -550,7 +554,7 @@ x.classList.toggle("active", x === b); }); renderHistoryContent(); }; }); docume
 openSettings("logs"); } else if (e.key === "Escape") { if (_openCs) { closeCustomSelects(); } else if (!$("dialog-backdrop").classList.contains("hidden")) { $("btn-dialog-cancel").click(); } else if (!$("settings-backdrop").classList.contains("hidden")) {
 closeSettings(); } else if (!$("history-backdrop").classList.contains("hidden")) { $("history-backdrop").classList.add("hidden"); } else if (!$("shot-backdrop").classList.contains("hidden")) { $("shot-backdrop").classList.add("hidden"); } else if (!$("qr-backdrop").classList.contains("hidden")) { $("btn-qr-cancel").click(); } } }); } async function init() { bindEvents(); const a = api(); if (!a) return;
 const initData = await a.get_init_state(); if (!initData) return; if (initData.version && $("app-version")) $("app-version").textContent = initData.version; state.config = initData.config || {}; state.account = initData.account || state.account; state.stamp.count = initData.stamp_count;
-state.stamp.warn = Boolean(initData.stamp_warn); state.stats = initData.stats || state.stats; state.icons = initData.icons || state.icons; state.dataDir = initData.data_dir || "";
+state.stamp.warn = Boolean(initData.stamp_warn); state.scheduleDoneToday = Boolean(initData.schedule_done_today); state.stats = initData.stats || state.stats; state.icons = initData.icons || state.icons; state.dataDir = initData.data_dir || "";
 state.summaryLogs = initData.summary_logs || []; state.debugLogs = initData.debug_logs || []; renderHeader(); renderConsole(); renderRewards(); renderSummaryLogsFull(); }
 if (window.pywebview && window.pywebview.api) {
   init();
