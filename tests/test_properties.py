@@ -1654,6 +1654,96 @@ class TestPropertiesAndInvariants(unittest.TestCase):
             botmod.get_current_account_stats = orig_st
             ctrl.shutdown()
 
+    def test_prop_douyu_sign_six_modules_and_safety(self):
+        """6 大签到模块纯 HTTP 契约：dyToken 拼接、cvl_csrf_token 路由、粉丝家园 1006 跳过、积分回读与极验识别、看播 status=2 领取、星推白名单补偿"""
+        import douyu_sign
+
+        # 1) dyToken 拼接与解析
+        ck = douyu_sign.parse_cookie_header("acf_uid=9; acf_biz=1; acf_stk=stk; acf_ct=0; acf_ltkid=lt; acf_ccn=ccn")
+        self.assertEqual(douyu_sign.build_dy_token(ck), "9_1_stk_0_lt")
+
+        # 2) fanshome HTML 解析去重
+        rids = douyu_sign.parse_fans_badge_rids('<tr data-fans-room="84452"></tr><a href="/12345"></a><a href="https://www.douyu.com/84452"></a>')
+        self.assertEqual(rids, ["84452", "12345"])
+
+        # 3) Mock 会话验证 6 个模块关键分支
+        class _MockSess:
+            def __init__(self):
+                self.cookies = dict(ck)
+                self.calls = []
+                self.signed = False
+            @property
+            def dy_token(self): return douyu_sign.build_dy_token(self.cookies)
+            @property
+            def ctn(self): return self.cookies.get("acf_ccn", "")
+            def ensure_cvl_csrf(self):
+                self.cookies["cvl_csrf_token"] = "CVL_OK"
+                return "CVL_OK"
+            def ensure_post_csrf(self):
+                return "POST_CSRF"
+            def get_text(self, url, **kw):
+                return '<tr data-fans-room="84452"></tr><tr data-fans-room="12345"></tr>'
+            def get_json(self, url, **kw):
+                self.calls.append(("GET", url, None))
+                if "myFollow" in url:
+                    return {"data": {"count_page": 1, "list": [{"group_id": 77}]}}
+                if "gametask/config" in url:
+                    return {"data": {"actAlias": "act1", "signAlias": "sign1", "signPrize": {"1": [{"name": "积分", "num": 20}]}}}
+                if "sign/getStatus" in url:
+                    return {"error": 0, "data": {"todaySigned": 1 if self.signed else 0, "signDays": 1, "todayOffset": 0}}
+                if "rank/info" in url:
+                    return {"data": {"rankItemList": [{"rid": "111"}, {"rid": "222"}, {"rid": "333"}]}}
+                if "task/list" in url:
+                    return {"data": {"taskList": [{"type": 4, "curCompleteNum": 4}]}}
+                return {}
+            def post_json(self, url, data=None, **kw):
+                self.calls.append(("POST", url, data))
+                if "sendSign" in url:
+                    return {"error": 0, "data": {"sign_pl": [{"name": "荧光棒", "cnt": 2}]}}
+                if "topic/sign" in url:
+                    return {"message": ""}
+                if "supplement" in url:
+                    return {"data": {"supplementary_cards": 0}}
+                if "fanshome/sign" in url:
+                    return {"error": 1006} if data["rid"] == "12345" else {"error": 0}
+                if "sign/doSign" in url:
+                    assert data["csrfToken"] == "CVL_OK" and "ctn" not in data
+                    self.signed = True
+                    return {"error": 0}
+                if "sign/takeBag" in url:
+                    assert data["csrfToken"] == "CVL_OK"
+                    return {"error": 31202}
+                if "viewStatus" in url:
+                    return {"data": {"startTime": 100, "taskList": {"1": {"status": 2}, "2": {"status": 3}}}}
+                if "takeGift" in url:
+                    return {"error": 0}
+                if "task/report" in url:
+                    return {"error": 0}
+                if "follow/rm" in url:
+                    return {"error": 0}
+                if "follow/add" in url:
+                    return {"error": 0}
+                return {"error": 0}
+
+        ms = _MockSess()
+        self.assertEqual(douyu_sign.sign_client(ms)["ok"], 1)
+        self.assertEqual(douyu_sign.sign_yuba(ms)["ok"], 1)
+        fh = douyu_sign.sign_fanshome(ms)
+        self.assertEqual((fh["ok"], fh["skipped"], fh["fail"]), (1, 1, 0))
+        douyu_sign._CONFIG_CACHE["data"] = None
+        pt = douyu_sign.sign_points(ms)
+        self.assertEqual((pt["ok"], pt["fail"]), (1, 0))
+        wp = douyu_sign.sign_watchpoints(ms)
+        self.assertEqual((wp["ok"], wp["fail"]), (1, 0))
+        saved_pending = []
+        sd = douyu_sign.sign_stardiscover(
+            ms, rid=84452, allow_follow=False, pending_rids=["999"],
+            save_pending_fn=saved_pending.append,
+        )
+        self.assertEqual(saved_pending[-1], [])  # 上次残留 999 已补偿取关
+        self.assertEqual(sd["fail"], 0)
+        self.assertTrue(any("已默认安全跳过" in m for m in sd["messages"]))
+
 
 if __name__ == "__main__":
     unittest.main()

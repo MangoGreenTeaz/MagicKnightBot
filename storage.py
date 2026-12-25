@@ -97,6 +97,16 @@ DEFAULT_NOTIFY_DETAIL_MODE = "detail"
 DEFAULT_NOTIFY_ON_COMPLETE = True
 DEFAULT_NOTIFY_ON_ERROR = True
 DEFAULT_AUTO_SCHEDULE_ENABLED = False
+DEFAULT_SIGN_ENABLED = False
+DEFAULT_SIGN_OPTS = {
+    "client": True,
+    "yuba": True,
+    "fanshome": True,
+    "points": True,
+    "watchpoints": True,
+    "stardiscover": True,
+}
+DEFAULT_SIGN_STAR_ALLOW_FOLLOW = False
 DEFAULT_STAMP_LIMIT_ENABLED = False
 DEFAULT_STAMP_LIMIT_THRESHOLD = 2000
 DEFAULT_ROUND_MODE = "unlimited_free"
@@ -335,6 +345,72 @@ def save_last_cookie_renew_ts(ts, uid=None):
         return update_config({"last_cookie_renew_ts": val})
     except Exception:
         return False
+
+def get_saved_sign_enabled():
+    return bool(_load_config_ro().get("sign_enabled", DEFAULT_SIGN_ENABLED))
+
+def save_sign_enabled(enabled):
+    return update_config({"sign_enabled": bool(enabled)})
+
+def get_saved_sign_opts():
+    raw = _load_config_ro().get("sign_opts")
+    out = dict(DEFAULT_SIGN_OPTS)
+    if isinstance(raw, dict):
+        for k in DEFAULT_SIGN_OPTS:
+            if k in raw:
+                out[k] = bool(raw[k])
+    return out
+
+def save_sign_opts(opts):
+    cur = get_saved_sign_opts()
+    if isinstance(opts, dict):
+        for k in DEFAULT_SIGN_OPTS:
+            if k in opts:
+                cur[k] = bool(opts[k])
+    return update_config({"sign_opts": cur})
+
+def get_saved_sign_star_allow_follow():
+    return bool(_load_config_ro().get("sign_star_allow_follow", DEFAULT_SIGN_STAR_ALLOW_FOLLOW))
+
+def save_sign_star_allow_follow(enabled):
+    return update_config({"sign_star_allow_follow": bool(enabled)})
+
+def get_saved_sign_last_date(uid=None):
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return ""
+    m = _load_config_ro().get("sign_last_date_by_uid")
+    return str(m.get(uk) or "").strip() if isinstance(m, dict) else ""
+
+def save_sign_last_date(uid, date_str):
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return False
+    cur = _load_config_ro().get("sign_last_date_by_uid")
+    nxt = dict(cur) if isinstance(cur, dict) else {}
+    nxt[uk] = str(date_str or "").strip()
+    return update_config({"sign_last_date_by_uid": nxt})
+
+def get_saved_star_follow_pending(uid=None):
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return []
+    m = _load_config_ro().get("star_follow_pending_by_uid")
+    arr = m.get(uk) if isinstance(m, dict) else None
+    return [str(x) for x in arr if str(x).strip()] if isinstance(arr, list) else []
+
+def save_star_follow_pending(uid, rids):
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return False
+    cur = _load_config_ro().get("star_follow_pending_by_uid")
+    nxt = dict(cur) if isinstance(cur, dict) else {}
+    clean = [str(x).strip() for x in (rids or []) if str(x).strip()]
+    if clean:
+        nxt[uk] = clean
+    else:
+        nxt.pop(uk, None)
+    return update_config({"star_follow_pending_by_uid": nxt})
 
 def save_rid(rid):
     val = str(rid or "").strip()

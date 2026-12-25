@@ -98,6 +98,12 @@ from storage import (  # noqa: F401
     get_account_stats_by_date, record_battle_stats, record_source_rewards, get_saved_stamp_balance, save_stamp_balance,
     get_saved_douyu_cookie, save_douyu_cookie, clear_profile_cookie_files,
     get_saved_last_cookie_renew_ts, save_last_cookie_renew_ts,
+    get_saved_sign_enabled, save_sign_enabled,
+    get_saved_sign_opts, save_sign_opts,
+    get_saved_sign_star_allow_follow, save_sign_star_allow_follow,
+    get_saved_sign_last_date, save_sign_last_date,
+    get_saved_star_follow_pending, save_star_follow_pending,
+    DEFAULT_SIGN_ENABLED, DEFAULT_SIGN_OPTS, DEFAULT_SIGN_STAR_ALLOW_FOLLOW,
     APP_VERSION, cleanup_old_logs,
 )
 

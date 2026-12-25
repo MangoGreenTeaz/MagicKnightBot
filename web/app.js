@@ -115,7 +115,7 @@ function shortBattleStrategy(raw) {
   const s = String(raw || "默认配置").trim();
   return s.replace(/（[^）]*）/g, "").replace(/\([^)]*\)/g, "").replace(/\s*\/\s*/g, " · ").replace(/\s+/g, " ").trim() || s;
 }
-function renderHeader() { if (state.icons.logo) { $("app-logo").src = state.icons.logo; const fav = $("app-favicon"); if (fav && fav.getAttribute("href") !== state.icons.logo) fav.setAttribute("href", state.icons.logo); } const stampIcon = state.icons.reward_icons["陪伴印章"]; if (stampIcon) {
+function renderHeader() { if (state.icons.logo) { const logoEl = $("app-logo"); if (logoEl) logoEl.src = state.icons.logo; const fav = $("app-favicon"); if (fav && fav.getAttribute("href") !== state.icons.logo) fav.setAttribute("href", state.icons.logo); } const stampIcon = state.icons.reward_icons["陪伴印章"]; if (stampIcon) {
 $("header-stamp-icon").src = stampIcon; } const showStamp = Boolean(state.config.show_header_stamp) && state.account.logged_in; const pill = $("stamp-pill"); pill.classList.toggle("hidden", !showStamp);
 const limitOn = Boolean(state.config.stamp_limit_enabled);
 const thresh = Math.max(0, parseInt(state.config.stamp_limit_threshold, 10) || 2000);
@@ -284,6 +284,17 @@ syncCustomSelect($("set-notify-pushplus-channel"));
 syncCustomSelect($("set-notify-detail-mode"));
 $("set-notify-complete").checked = cfg.notify_on_complete !== false;
 $("set-notify-error").checked = cfg.notify_on_error !== false;
+const sOpts = cfg.sign_opts || {};
+$("set-sign-enabled").checked = Boolean(cfg.sign_enabled);
+["client", "yuba", "fanshome", "points", "watchpoints", "stardiscover"].forEach((k) => {
+  if ($(`set-sign-${k}`)) $(`set-sign-${k}`).checked = sOpts[k] !== false;
+});
+if ($("set-sign-star-follow")) $("set-sign-star-follow").checked = Boolean(cfg.sign_star_allow_follow);
+if ($("sign-status-hint") && state.signState) {
+  $("sign-status-hint").textContent = state.signState.signed_today
+    ? `今日已完成（${state.signState.last_date || ""}）`
+    : "每日首次定时检查时自动执行";
+}
 const acc = state.account; $("sys-account-val").textContent = acc.logged_in
 ? `${acc.nickname || "已登录"}${acc.uid ? ` (UID: ${acc.uid})` : ""}`
 : "未登录"; $("sys-stamp-val").textContent =
@@ -312,7 +323,17 @@ notify_qmsg_group: ($("set-notify-qmsg-group").value || "").trim(),
 notify_pushplus_token: ($("set-notify-pushplus-token").value || "").trim(),
 notify_pushplus_channel: $("set-notify-pushplus-channel").value || "cmcc",
 notify_detail_mode: $("set-notify-detail-mode").value === "brief" ? "brief" : "detail",
-notify_on_complete: $("set-notify-complete").checked, notify_on_error: $("set-notify-error").checked, auto_schedule_enabled: $("set-auto-schedule").checked, };
+notify_on_complete: $("set-notify-complete").checked, notify_on_error: $("set-notify-error").checked, auto_schedule_enabled: $("set-auto-schedule").checked,
+sign_enabled: Boolean($("set-sign-enabled") && $("set-sign-enabled").checked),
+sign_opts: {
+  client: Boolean($("set-sign-client") && $("set-sign-client").checked),
+  yuba: Boolean($("set-sign-yuba") && $("set-sign-yuba").checked),
+  fanshome: Boolean($("set-sign-fanshome") && $("set-sign-fanshome").checked),
+  points: Boolean($("set-sign-points") && $("set-sign-points").checked),
+  watchpoints: Boolean($("set-sign-watchpoints") && $("set-sign-watchpoints").checked),
+  stardiscover: Boolean($("set-sign-stardiscover") && $("set-sign-stardiscover").checked),
+},
+sign_star_allow_follow: Boolean($("set-sign-star-follow") && $("set-sign-star-follow").checked), };
 const res = await api()?.save_config(payload); if (res && res.config) { state.config = res.config; if (typeof res.stamp_warn === "boolean") state.stamp.warn = res.stamp_warn; renderHeader(); renderConsole();
 closeSettings(); showToast("设置已保存"); } } function rewardBadgeClass(name) { if (name === "陪伴印章") return "stamp"; if (name === "鱼丸") return "orange"; if (name === "个人额外亲密度buff") return "rose"; return ""; }
 function renderRewardFlowBadges(container, rewDict, small = false) { container.innerHTML = ""; const entries = Object.entries(rewDict || {}).filter(([, v]) => (Number(v) || 0) > 0); if (entries.length === 0) {
@@ -365,7 +386,7 @@ if (typeof batch.stats.stamp_warn === "boolean") { state.stamp.warn = batch.stat
 if (prevStamp !== null && state.stamp.count !== null && prevStamp !== state.stamp.count) { const el = $("stamp-count"); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1400); } }
 if (batch.account) { state.account = batch.account; renderHeader(); } if (typeof batch.schedule_done_today === "boolean") { state.scheduleDoneToday = batch.schedule_done_today; renderConsole(); } if (batch.qr_login) { renderQrLoginState(batch.qr_login); } if (batch.claim_done === "daily") { state.claimingDaily = false; const btn = $("btn-claim-daily"); btn.disabled = false;
 btn.querySelector("span").textContent = "领取每日任务"; } else if (batch.claim_done === "ach") { state.claimingAch = false; const btn = $("btn-claim-ach"); btn.disabled = false;
-btn.querySelector("span").textContent = "领取成就奖励"; } if (batch.push_test_done) { resetTestPushButtons(); } if (batch.toast) { showToast(batch.toast); } if (batch.dialog) {
+btn.querySelector("span").textContent = "领取成就奖励"; } if (batch.push_test_done) { resetTestPushButtons(); } if (batch.sign_state) { state.signState = batch.sign_state; if ($("sign-status-hint")) { $("sign-status-hint").textContent = state.signState.signed_today ? `今日已完成（${state.signState.last_date || ""}）` : "每日首次定时检查时自动执行"; } } if (batch.sign_done) { ["btn-quick-sign", "btn-run-sign-now"].forEach((id) => { const b = $(id); if (!b) return; b.disabled = false; const sp = b.querySelector("span"); if (sp) sp.textContent = id === "btn-quick-sign" ? "一键签到" : "立即签到"; }); } if (batch.toast) { showToast(batch.toast); } if (batch.dialog) {
 showDialog({ title: batch.dialog.title || "提示", message: batch.dialog.message || "", showCancel: false }); } }; function bindEvents() { initTooltips(); initCustomSelects(); $("btn-account").onclick = (e) => { e.stopPropagation();
 $("account-menu").classList.toggle("hidden"); }; document.addEventListener("click", () => { $("account-menu").classList.add("hidden"); }); let _qrPollTimer = null;
 function stopQrPoll() { if (_qrPollTimer) { clearInterval(_qrPollTimer); _qrPollTimer = null; } }
@@ -422,7 +443,23 @@ $("account-menu").classList.add("hidden"); const ok = await showDialog({ title: 
 state.account = res.account; state.stamp.count = null; state.stamp.warn = false; renderHeader(); if (res.stats) { state.stats = res.stats; renderRewards(); } showToast("已退出登录"); } else if (res && res.message) {
 await showDialog({ title: "提示", message: res.message, showCancel: false }); } }; $("stamp-pill-main").onclick = () => openSettings("rhythm"); $("btn-refresh-stamp").onclick = async (e) => { e.stopPropagation();
 const now = Date.now(); if (state.stamp.refreshing || now < state.stamp.cooldownUntil) { showToast("刷新太频繁，请稍候再试"); return; } state.stamp.refreshing = true; state.stamp.cooldownUntil = now + 3000; renderHeader();
-await api()?.refresh_stamp_balance(); }; $("btn-open-settings").onclick = () => openSettings("strategy"); $("round-mode-select").onchange = async () => { const mode = $("round-mode-select").value;
+await api()?.refresh_stamp_balance(); }; const _runSignNow = async () => {
+  const btns = ["btn-quick-sign", "btn-run-sign-now"].map((id) => $(id)).filter(Boolean);
+  btns.forEach((b) => { b.disabled = true; const sp = b.querySelector("span"); if (sp) sp.textContent = "签到中..."; });
+  try {
+    const res = await api()?.run_daily_sign();
+    if (res && !res.async) {
+      btns.forEach((b) => { b.disabled = false; const sp = b.querySelector("span"); if (sp) sp.textContent = b.id === "btn-quick-sign" ? "一键签到" : "立即签到"; });
+      showToast((res && res.message) || "签到未启动");
+    }
+  } catch (e) {
+    btns.forEach((b) => { b.disabled = false; const sp = b.querySelector("span"); if (sp) sp.textContent = b.id === "btn-quick-sign" ? "一键签到" : "立即签到"; });
+    showToast("签到请求异常");
+  }
+};
+if ($("btn-quick-sign")) $("btn-quick-sign").onclick = _runSignNow;
+if ($("btn-run-sign-now")) $("btn-run-sign-now").onclick = _runSignNow;
+$("btn-open-settings").onclick = () => openSettings("strategy"); $("round-mode-select").onchange = async () => { const mode = $("round-mode-select").value;
 state.config.round_mode = mode; renderConsole(); await api()?.save_round_config(mode, parseInt($("custom-rounds-input").value, 10) || 1); }; $("custom-rounds-input").onchange = async () => {
 const cnt = Math.max(1, parseInt($("custom-rounds-input").value, 10) || 1); $("custom-rounds-input").value = cnt; state.config.custom_rounds = cnt; await api()?.save_round_config($("round-mode-select").value, cnt); };
 $("btn-battle-history").onclick = openBattleHistory; $("btn-copy-summary").onclick = () => { const txt = state.summaryLogs.map((e) => (e.ts ? `${e.ts}  ${e.text}` : e.text)).join("\n"); copyText(txt, "已复制主界面运行日志"); };
@@ -576,7 +613,7 @@ x.classList.toggle("active", x === b); }); renderHistoryContent(); }; }); docume
 openSettings("logs"); } else if (e.key === "Escape") { if (_openCs) { closeCustomSelects(); } else if (!$("dialog-backdrop").classList.contains("hidden")) { $("btn-dialog-cancel").click(); } else if (!$("settings-backdrop").classList.contains("hidden")) {
 closeSettings(); } else if (!$("history-backdrop").classList.contains("hidden")) { $("history-backdrop").classList.add("hidden"); } else if (!$("shot-backdrop").classList.contains("hidden")) { $("shot-backdrop").classList.add("hidden"); } else if (!$("qr-backdrop").classList.contains("hidden")) { $("btn-qr-cancel").click(); } } }); } async function init() { bindEvents(); const a = api(); if (!a) return;
 const initData = await a.get_init_state(); if (!initData) return; if (initData.version && $("app-version")) $("app-version").textContent = initData.version; state.config = initData.config || {}; state.account = initData.account || state.account; state.stamp.count = initData.stamp_count;
-state.stamp.warn = Boolean(initData.stamp_warn); state.scheduleDoneToday = Boolean(initData.schedule_done_today); state.stats = initData.stats || state.stats; state.icons = initData.icons || state.icons; state.dataDir = initData.data_dir || "";
+state.stamp.warn = Boolean(initData.stamp_warn); state.scheduleDoneToday = Boolean(initData.schedule_done_today); state.signState = initData.sign_state || null; state.stats = initData.stats || state.stats; state.icons = initData.icons || state.icons; state.dataDir = initData.data_dir || "";
 state.summaryLogs = initData.summary_logs || []; state.debugLogs = initData.debug_logs || [];
 if (window.__MK_WEB_MODE__) {
   const hlRow = $("set-headless") && $("set-headless").closest(".pref-row");

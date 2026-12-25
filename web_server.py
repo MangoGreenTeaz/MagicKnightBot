@@ -24,7 +24,7 @@ _ALLOWED_API = frozenset({
     "get_init_state", "start_bot", "stop_after_match", "force_stop", "skip_rest",
     "refresh_stamp_balance", "save_round_config", "save_config", "reset_default_config",
     "test_push_notification", "preview_claimable_rewards", "claim_daily_tasks",
-    "claim_achievements", "get_battle_history", "get_timeout_screenshot", "trigger_douyu_login", "get_qr_login_state",
+    "claim_achievements", "run_daily_sign", "get_sign_state", "get_battle_history", "get_timeout_screenshot", "trigger_douyu_login", "get_qr_login_state",
     "refresh_qr_login", "cancel_qr_login", "logout_account",
     "open_data_dir", "export_debug_logs", "clear_summary_logs", "clear_debug_logs",
     "copy_to_clipboard",

@@ -261,6 +261,7 @@ def build_parser():
     mode.add_argument("--preview-claim", choices=["daily", "ach"], help="只读预览可领取的每日任务或成就奖励")
     mode.add_argument("--claim", choices=["daily", "ach"], help="预览并确认领取每日任务或成就奖励")
     mode.add_argument("--login-qr", action="store_true", help="无头服务器扫码登录（截图保存至 logs/login_qr.png）")
+    mode.add_argument("--sign", action="store_true", help="执行一次斗鱼 6 大每日签到任务（纯 HTTP）")
     mode.add_argument("--web", action="store_true", help="启动 HTTP Web 控制台（复用 web/ 前端，支持公网账号密码认证）")
 
     ap.add_argument("--host", default="0.0.0.0", help="--web 监听地址（默认 0.0.0.0）")
@@ -303,6 +304,25 @@ def main(argv=None):
         return _cmd_claim(args, execute=True)
     if args.login_qr:
         return _cmd_login_qr(args)
+    if args.sign:
+        import douyu_sign
+        st = botmod.get_current_account_stats() or {}
+        uid = str(st.get("uid") or "").strip()
+        if uid == "default":
+            uid = ""
+        ck = botmod.get_saved_douyu_cookie(uid or None)
+        rid = args.rid if args.rid else int(botmod.get_saved_rid() or botmod.DEFAULT_RID)
+        res = douyu_sign.run_daily_sign(
+            ck,
+            opts=botmod.get_saved_sign_opts(),
+            rid=rid,
+            allow_follow=botmod.get_saved_sign_star_allow_follow(),
+            pending_rids=botmod.get_saved_star_follow_pending(uid) if uid else [],
+            save_pending_fn=(lambda lst: botmod.save_star_follow_pending(uid, lst)) if uid else None,
+            log_fn=lambda msg, _k="info": print(msg, flush=True),
+        )
+        print(res.get("message") or "", flush=True)
+        return 0 if res.get("ok") else 1
     if args.web:
         import web_server
         return web_server.serve_forever(

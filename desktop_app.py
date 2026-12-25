@@ -235,6 +235,9 @@ class AppController:
             "notify_on_complete": botmod.get_saved_notify_on_complete(),
             "notify_on_error": botmod.get_saved_notify_on_error(),
             "auto_schedule_enabled": botmod.get_saved_auto_schedule_enabled(),
+            "sign_enabled": botmod.get_saved_sign_enabled(),
+            "sign_opts": botmod.get_saved_sign_opts(),
+            "sign_star_allow_follow": botmod.get_saved_sign_star_allow_follow(),
         }
 
     def get_account_dict(self):
@@ -502,6 +505,13 @@ class AppController:
         if not botmod.CHROME or not botmod.has_login():
             self._log("[定时挂机] %02d:05 检查：未检测到登录态或浏览器，跳过本次" % cur.hour, "dim")
             return
+
+        # 启用每日自动签到时，当天首次定时检查顺带异步跑一次 6 大签到
+        if botmod.get_saved_sign_enabled():
+            st_cur = botmod.get_current_account_stats() or {}
+            uid_cur = str(st_cur.get("uid") or "").strip()
+            if uid_cur and uid_cur != "default" and botmod.get_saved_sign_last_date(uid_cur) != today_key:
+                self.run_daily_sign_async(auto=True)
 
         st = botmod.get_current_account_stats()
         battle_cnt = int((st or {}).get("battle_count") or 0)
@@ -922,6 +932,68 @@ class AppController:
             "stats": botmod.get_current_account_stats(),
         }
 
+    def run_daily_sign_async(self, opts=None, allow_follow=None, auto=False):
+        if getattr(self, "_signing", False):
+            return {"ok": False, "message": "签到正在进行中，请稍候"}
+        if not botmod.has_login():
+            if not auto:
+                self._log("[每日签到] 未检测到斗鱼登录态，请先登录", "warn")
+            return {"ok": False, "message": "未检测到斗鱼登录态，请先登录"}
+        self._signing = True
+
+        def _worker():
+            import douyu_sign
+            try:
+                st = botmod.get_current_account_stats() or {}
+                uid = str(st.get("uid") or "").strip()
+                if uid == "default":
+                    uid = ""
+                ck = botmod.get_saved_douyu_cookie(uid or None)
+                raw_rid = botmod.get_saved_rid()
+                rid = int(raw_rid) if (raw_rid and raw_rid.isdigit() and int(raw_rid) > 0) else botmod.DEFAULT_RID
+                eff_opts = opts if isinstance(opts, dict) else botmod.get_saved_sign_opts()
+                eff_follow = botmod.get_saved_sign_star_allow_follow() if allow_follow is None else bool(allow_follow)
+                pending = botmod.get_saved_star_follow_pending(uid)
+                self._log("[每日签到] 开始执行每日签到任务…", "sys")
+                res = douyu_sign.run_daily_sign(
+                    ck,
+                    opts=eff_opts,
+                    rid=rid,
+                    allow_follow=eff_follow,
+                    pending_rids=pending,
+                    save_pending_fn=(lambda lst: botmod.save_star_follow_pending(uid, lst)) if uid else None,
+                    log_fn=lambda msg, kind="info": self._log(msg, kind),
+                )
+                if uid and res.get("results"):
+                    botmod.save_sign_last_date(uid, botmod._today_str())
+                self._log(f"[每日签到] {res.get('message')}", "win" if res.get("ok") else "warn")
+                self._emit_ui({
+                    "toast": res.get("message") or "签到完成",
+                    "sign_done": True,
+                    "sign_state": self.get_sign_state(),
+                })
+            except Exception as e:
+                self._log(f"[每日签到] 执行异常：{e}", "warn")
+                self._emit_ui({"toast": f"签到异常：{e}", "sign_done": True})
+            finally:
+                self._signing = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True, "async": True}
+
+    def get_sign_state(self):
+        st = botmod.get_current_account_stats() or {}
+        uid = str(st.get("uid") or "").strip()
+        if uid == "default":
+            uid = ""
+        last_dt = botmod.get_saved_sign_last_date(uid) if uid else ""
+        return {
+            "signed_today": bool(last_dt and last_dt == botmod._today_str()),
+            "last_date": last_dt,
+            "pending_unfollow": len(botmod.get_saved_star_follow_pending(uid)) if uid else 0,
+            "signing": bool(getattr(self, "_signing", False)),
+        }
+
     def shutdown(self):
         self._stop_event.set()
         if self._stamp_timer is not None:
@@ -957,6 +1029,7 @@ class BridgeAPI:
             "icons": self._ctrl._icons_cache,
             "data_dir": botmod.DATA_DIR,
             "schedule_done_today": bool(getattr(self._ctrl, "_schedule_done_date", None) == botmod._today_str()),
+            "sign_state": self._ctrl.get_sign_state(),
             "summary_logs": list(self._ctrl.summary_logs),
             "debug_logs": list(self._ctrl.debug_logs),
         }
@@ -968,6 +1041,8 @@ class BridgeAPI:
     def preview_claimable_rewards(self, kind): return self._ctrl.preview_claimable_rewards(kind)
     def claim_daily_tasks(self): return self._ctrl.claim_daily_tasks()
     def claim_achievements(self): return self._ctrl.claim_achievements()
+    def run_daily_sign(self, opts=None, allow_follow=None): return self._ctrl.run_daily_sign_async(opts=opts, allow_follow=allow_follow, auto=False)
+    def get_sign_state(self): return self._ctrl.get_sign_state()
     def trigger_douyu_login(self): return self._ctrl.trigger_login()
     def get_qr_login_state(self): return self._ctrl.get_qr_login_state()
     def refresh_qr_login(self): return self._ctrl.refresh_qr_login()
@@ -1052,6 +1127,9 @@ class BridgeAPI:
             "notify_on_complete": bool(cfg.get("notify_on_complete", botmod.DEFAULT_NOTIFY_ON_COMPLETE)),
             "notify_on_error": bool(cfg.get("notify_on_error", botmod.DEFAULT_NOTIFY_ON_ERROR)),
             "auto_schedule_enabled": bool(cfg.get("auto_schedule_enabled", False)),
+            "sign_enabled": bool(cfg.get("sign_enabled", botmod.DEFAULT_SIGN_ENABLED)),
+            "sign_opts": cfg.get("sign_opts") if isinstance(cfg.get("sign_opts"), dict) else dict(botmod.DEFAULT_SIGN_OPTS),
+            "sign_star_allow_follow": bool(cfg.get("sign_star_allow_follow", botmod.DEFAULT_SIGN_STAR_ALLOW_FOLLOW)),
         })
 
         _, warn = self._ctrl.get_stamp_info()
@@ -1076,6 +1154,8 @@ class BridgeAPI:
             "notify_detail_mode": botmod.DEFAULT_NOTIFY_DETAIL_MODE,
             "notify_on_complete": botmod.DEFAULT_NOTIFY_ON_COMPLETE,
             "notify_on_error": botmod.DEFAULT_NOTIFY_ON_ERROR, "auto_schedule_enabled": botmod.DEFAULT_AUTO_SCHEDULE_ENABLED,
+            "sign_enabled": botmod.DEFAULT_SIGN_ENABLED, "sign_opts": dict(botmod.DEFAULT_SIGN_OPTS),
+            "sign_star_allow_follow": botmod.DEFAULT_SIGN_STAR_ALLOW_FOLLOW,
         })
 
     def test_push_notification(self, sendkey="", provider=None, qmsg_key="", qmsg_group="",
