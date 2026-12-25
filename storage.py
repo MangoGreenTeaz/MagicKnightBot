@@ -44,7 +44,7 @@ def _cfg_attr(name, default):
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 STATS_FILE = os.path.join(DATA_DIR, "daily_stats.json")
 AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
-APP_VERSION = "v0.0.4"
+APP_VERSION = "v0.0.5"
 
 
 def cleanup_old_logs(log_dir=None, keep_days=14):
@@ -555,11 +555,15 @@ def set_current_account(uid, nn=""):
     _notify_stats_changed()
 
 
+NON_STACK_REWARDS = frozenset({"个人额外亲密度buff"})
+
+
 def _merge_rewards(dst, src):
     for k, v in (src or {}).items():
         name, amt = normalize_reward_name(k), _norm_reward_num(v)
         if name and amt > 0:
-            dst[name] = _norm_reward_num((dst.get(name, 0) or 0) + amt)
+            prev = dst.get(name, 0) or 0
+            dst[name] = _norm_reward_num(max(prev, amt) if name in NON_STACK_REWARDS else prev + amt)
 
 
 def format_rewards(rewards_dict):

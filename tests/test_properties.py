@@ -326,14 +326,22 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         acc = {}
         for _ in range(100):
             botmod._merge_rewards(acc, {"个人额...": 0.1, "个人额外亲密度buff": 0.2, "金币": 10})
-        self.assertEqual(acc["个人额外亲密度buff"], 30)
-        self.assertIsInstance(acc["个人额外亲密度buff"], int)
+        # 个人额外亲密度buff 不叠加，只取最高值
+        self.assertEqual(acc["个人额外亲密度buff"], 0.2)
         self.assertEqual(acc["骑士币"], 1000)
+
+        acc_prec = {}
+        for _ in range(100):
+            botmod._merge_rewards(acc_prec, {"测试浮点道具": 0.1})
+            botmod._merge_rewards(acc_prec, {"测试浮点道具": 0.2})
+        self.assertEqual(acc_prec["测试浮点道具"], 30)
+        self.assertIsInstance(acc_prec["测试浮点道具"], int)
 
         acc2 = {}
         botmod._merge_rewards(acc2, {"个人额...": 0.4})
         botmod._merge_rewards(acc2, {"个人额外亲密度": 0.5})
-        self.assertEqual(acc2["个人额外亲密度buff"], 0.9)
+        botmod._merge_rewards(acc2, {"个人额外亲密度buff": 0.3})
+        self.assertEqual(acc2["个人额外亲密度buff"], 0.5)
         self.assertTrue(math.isfinite(acc2["个人额外亲密度buff"]))
 
     # ------------------------------------------------------------------
