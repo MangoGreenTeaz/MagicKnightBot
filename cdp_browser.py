@@ -524,6 +524,37 @@ class CDPContext:
         if event == "response" and callback in self._response_listeners:
             self._response_listeners.remove(callback)
 
+    def add_init_script(self, script):
+        """在所有现有及后续页面加载前集成初始化脚本（兼容 Playwright ctx.add_init_script）。"""
+        src = str(script or "")
+        if not src:
+            return
+        if not hasattr(self, "_init_scripts"):
+            self._init_scripts = []
+        self._init_scripts.append(src)
+        for pg in list(self.pages):
+            if pg is not None and not pg.is_closed():
+                try:
+                    pg._send("Page.addScriptToEvaluateOnNewDocument", {"source": src}, timeout=5.0)
+                except Exception:
+                    pass
+
+    def wait_for_event(self, event, timeout=3000):
+        """兼容 Playwright ctx.wait_for_event('close', timeout=ms)。超时抛出 CDPTimeoutError。"""
+        if event != "close":
+            time.sleep(max(0.0, float(timeout or 0) / 1000.0))
+            raise CDPTimeoutError(f"Timed out waiting for event: {event}")
+        deadline = time.monotonic() + max(0.0, float(timeout or 0) / 1000.0)
+        while True:
+            if self._proc is None or self._proc.poll() is not None:
+                return None
+            if not self.pages or all(pg.is_closed() for pg in list(self.pages)):
+                return None
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise CDPTimeoutError("Timed out waiting for browser close")
+            time.sleep(min(0.25, rem))
+
     def clear_cookies(self):
         pg = self.pages[0] if self.pages else None
         if pg is None or pg.is_closed():

@@ -161,11 +161,18 @@ class AppController:
         strat_labels = {"default": "默认策略", "weekly_achievement": "周成就优先", "weekly_perm_optimal": "周成就+永久接力"}
         c_mode = botmod.get_saved_combat_mode()
         s_strat = botmod.get_saved_skill_strategy()
+        m_label = mode_labels.get(c_mode, "限伤")
+        s_label = strat_labels.get(s_strat, "默认策略")
         self._append_log_local(
-            "[系统] 界面就绪。当前模式：%s | 选卡策略：%s"
-            % (mode_labels.get(c_mode, "限伤"), strat_labels.get(s_strat, "默认策略")),
+            "[系统] 就绪 · %s / %s" % (m_label, s_label),
             "sys",
             summary=True,
+            debug=False,
+        )
+        self._append_log_local(
+            "[系统] 界面就绪。当前模式：%s | 选卡策略：%s" % (m_label, s_label),
+            "sys",
+            summary=False,
             debug=True,
         )
         self._append_log_local(
@@ -890,7 +897,18 @@ class AppController:
             try:
                 botmod.open_login()
                 ok = botmod.has_login()
-                self._log("[系统] 登录流程结束（%s）" % ("已登录" if ok else "未检测到登录态"), "win" if ok else "warn")
+                self._append_log_local(
+                    "[系统] 登录成功" if ok else "[系统] 登录流程结束（未检测到登录态）",
+                    "win" if ok else "warn",
+                    summary=True,
+                    debug=False,
+                )
+                self._append_log_local(
+                    "[系统] 登录流程结束（%s）" % ("已登录" if ok else "未检测到登录态"),
+                    "win" if ok else "warn",
+                    summary=False,
+                    debug=True,
+                )
                 acc = self.get_account_dict()
                 cnt, warn = self.get_stamp_info()
                 self._emit_ui({
@@ -984,8 +1002,11 @@ class AppController:
                 ck = botmod.get_saved_douyu_cookie(uid or None)
                 raw_rid = botmod.get_saved_rid()
                 rid = int(raw_rid) if (raw_rid and raw_rid.isdigit() and int(raw_rid) > 0) else botmod.DEFAULT_RID
-                eff_opts = {"watchpoints": True} if mode == "watchpoints_late" else (
-                    opts if isinstance(opts, dict) else botmod.get_saved_sign_opts()
+                saved_opts = botmod.get_saved_sign_opts()
+                eff_opts = (
+                    {k: True for k in ("watchpoints", "leveltask") if saved_opts.get(k)} or {"watchpoints": True}
+                    if mode == "watchpoints_late"
+                    else (opts if isinstance(opts, dict) else saved_opts)
                 )
                 eff_follow = botmod.get_saved_sign_star_allow_follow() if allow_follow is None else bool(allow_follow)
                 pending = botmod.get_saved_star_follow_pending(uid)

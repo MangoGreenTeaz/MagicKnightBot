@@ -157,7 +157,11 @@ def _maybe_daemon_auto_sign(args, now, state):
     state["signing"] = True
     rid = args.rid if args.rid else int(botmod.get_saved_rid() or botmod.DEFAULT_RID)
     ck = botmod.get_saved_douyu_cookie(uid)
-    eff_opts = {"watchpoints": True} if mode == "watchpoints_late" else opts
+    eff_opts = (
+        {k: True for k in ("watchpoints", "leveltask") if opts.get(k)} or {"watchpoints": True}
+        if mode == "watchpoints_late"
+        else opts
+    )
 
     def _run_sign():
         tag = "晚间观播积分补领" if mode == "watchpoints_late" else "每日签到"

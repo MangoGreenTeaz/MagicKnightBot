@@ -1743,6 +1743,61 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         self.assertEqual(saved_pending[-1], [])  # 上次残留 999 已补偿取关
         self.assertEqual(sd["fail"], 0)
         self.assertTrue(any("已默认安全跳过" in m for m in sd["messages"]))
+        # 即使 allow_follow=False 也必须上报 type=1 互动积分任务
+        self.assertTrue(any("task/report" in u and d.get("type") == "1" for m, u, d in ms.calls if m == "POST"))
+
+        # 开启 allow_follow 时：既有关注(111)与 error=1(222) 绝不取关，introduce 补充候选(444)正常关注并取关
+        class _FollowSafeSess(_MockSess):
+            def get_json(self, url, **kw):
+                self.calls.append(("GET", url, None))
+                if "task/list" in url:
+                    return {"data": {"taskList": [{"type": 4, "curCompleteNum": 3}]}}
+                if "follow/list" in url:
+                    return {"data": {"list": [{"room_id": "111"}]}}
+                if "follow/introduce" in url:
+                    return {"data": {"list": [{"rid": "444"}]}}
+                return super().get_json(url, **kw)
+            def post_json(self, url, data=None, **kw):
+                if "follow/add" in url and data.get("rid") == "222":
+                    self.calls.append(("POST", url, data))
+                    return {"error": 1}  # 已关注
+                return super().post_json(url, data=data, **kw)
+
+        fs = _FollowSafeSess()
+        sd2 = douyu_sign.sign_stardiscover(fs, rid=84452, allow_follow=True, pending_rids=[], save_pending_fn=saved_pending.append)
+        self.assertEqual(sd2["fail"], 0)
+        followed_rids = [d["rid"] for m, u, d in fs.calls if m == "POST" and "follow/add" in u]
+        unfollowed_rids = [d["rid"] for m, u, d in fs.calls if m == "POST" and "follow/rm" in u]
+        self.assertNotIn("111", followed_rids)   # 既有关注白名单跳过
+        self.assertNotIn("111", unfollowed_rids)
+        self.assertNotIn("222", unfollowed_rids) # error=1 绝不误取关
+        self.assertIn("444", followed_rids)      # introduce 补充候选生效
+        self.assertIn("444", unfollowed_rids)    # 新关注主播已安全取关
+
+        # 第 7 项：等级任务默认开启 + 正确筛选 taskStatus=1 & prizeStatus=0 领取
+        import storage
+        self.assertTrue(storage.DEFAULT_SIGN_OPTS.get("leveltask"))
+        class _LevelSess(_MockSess):
+            def get_json(self, url, **kw):
+                self.calls.append(("GET", url, None))
+                if "userLevelDetail" in url:
+                    return {"data": {"taskIds": [101, 102]}}
+                if "getTaskStatus" in url:
+                    return {"data": {"list": [
+                        {"taskId": 101, "name": "观看", "taskStatus": 1, "prizeStatus": 0},
+                        {"taskId": 102, "name": "发言", "taskStatus": 0, "prizeStatus": 0},
+                    ]}}
+                return {}
+            def post_json(self, url, data=None, **kw):
+                self.calls.append(("POST", url, data))
+                if "getPrize" in url:
+                    assert data["taskIds"] == "101" and data["ctn"] == self.ctn
+                    return {"error": 0, "data": {"list": [{"name": "经验", "num": 50}]}}
+                return {}
+        lv = _LevelSess()
+        lres = douyu_sign.sign_leveltask(lv, rid=84452)
+        self.assertEqual((lres["ok"], lres["fail"]), (1, 0))
+        self.assertTrue(any("经验×50" in m for m in lres["messages"]))
 
     def test_prop_auto_sign_schedule_and_merged_push(self):
         """自动签到属性测试：晚补 22:00~22:59 随机确定性执行且不推送 + 解耦挂机锁 + 合并推送"""
@@ -1751,13 +1806,14 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         import douyu_sign, desktop_app, storage
 
         # 1) 早签/晚补随机分钟确定性且落在各自范围
-        e1 = douyu_sign.get_early_sign_minute("943038187", "2026-12-25")
-        e2 = douyu_sign.get_early_sign_minute("943038187", "2026-12-25")
+        today_ref = botmod._today_str()
+        e1 = douyu_sign.get_early_sign_minute("943038187", today_ref)
+        e2 = douyu_sign.get_early_sign_minute("943038187", today_ref)
         self.assertEqual(e1, e2)
         self.assertTrue(5 <= e1 <= 45)
         self.assertTrue(storage.DEFAULT_SIGN_STAR_ALLOW_FOLLOW)
-        m1 = douyu_sign.get_late_watchpoints_minute("943038187", "2026-12-25")
-        m2 = douyu_sign.get_late_watchpoints_minute("943038187", "2026-12-25")
+        m1 = douyu_sign.get_late_watchpoints_minute("943038187", today_ref)
+        m2 = douyu_sign.get_late_watchpoints_minute("943038187", today_ref)
         self.assertEqual(m1, m2)
         self.assertTrue(0 <= m1 <= 59)
 
@@ -1979,6 +2035,33 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         js_tabs = re.findall(r'"([a-z0-9_-]+)"', m_arr.group(1))
         missing = [t for t in tabs if t not in js_tabs]
         self.assertEqual(missing, [], f"switchSettingsTab 遗漏 Tab: {missing}")
+
+    def test_prop_cdp_context_implements_all_bot_ctx_methods(self):
+        """回归属性测试：bot.py 调用的每个 ctx.* 方法都必须在 CDPContext 上存在（防登录窗口秒关等运行时 AttributeError）"""
+        import re, cdp_browser
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "bot.py"), "r", encoding="utf-8") as f:
+            src = f.read()
+        methods = set(re.findall(r"\b(?:self\.)?ctx\.([a-zA-Z_][a-zA-Z0-9_]*)", src))
+        self.assertIn("wait_for_event", methods)
+        self.assertIn("add_init_script", methods)
+        missing = sorted(m for m in methods if not hasattr(cdp_browser.CDPContext, m) and m != "pages")
+        self.assertEqual(missing, [], f"CDPContext 缺失方法: {missing}")
+
+        # 验证 wait_for_event('close') 在进程存活时抛 CDPTimeoutError，退出时立即返回
+        class _AliveProc:
+            def poll(self):
+                return None
+        class _OpenPage:
+            def is_closed(self):
+                return False
+        fake_ctx = cdp_browser.CDPContext.__new__(cdp_browser.CDPContext)
+        fake_ctx._proc = _AliveProc()
+        fake_ctx.pages = [_OpenPage()]
+        with self.assertRaises(cdp_browser.CDPTimeoutError):
+            fake_ctx.wait_for_event("close", timeout=100)
+        fake_ctx._proc = None
+        self.assertIsNone(fake_ctx.wait_for_event("close", timeout=100))
 
 
 if __name__ == "__main__":

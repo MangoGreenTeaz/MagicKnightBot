@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="zh-CN"> <head> <meta charset="UTF-8" /> <meta name="viewport" content="width=device-width, initial-scale=1.0" /> <title>MagicKnightBot</title> <link id="app-favicon" rel="icon" type="image/x-icon" href="/favicon.ico" /> <link rel="stylesheet" href="styles.css" />
-</head> <body> <div class="app-shell"> <header class="app-header"> <div class="header-left"> <span class="app-title">MagicKnightBot</span> <span id="app-version" class="app-version mono">v0.0.8</span> <a id="github-link" class="github-link" href="https://github.com/MangoGreenTeaz/MagicKnightBot" target="_blank" rel="noopener noreferrer" title="GitHub 项目主页" aria-label="GitHub 项目主页"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.25 3.34.95.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.81 1.18 1.84 1.18 3.1 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .3.21.66.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></a> </div>
+</head> <body> <div class="app-shell"> <header class="app-header"> <div class="header-left"> <span class="app-title">MagicKnightBot</span> <span id="app-version" class="app-version mono">v0.0.9</span> <a id="github-link" class="github-link" href="https://github.com/MangoGreenTeaz/MagicKnightBot" target="_blank" rel="noopener noreferrer" title="GitHub 项目主页" aria-label="GitHub 项目主页"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.25 3.34.95.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.81 1.18 1.84 1.18 3.1 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .3.21.66.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></a> </div>
 <div class="header-right"> <div id="stamp-pill" class="stamp-pill hidden" title="点击调整印章控领阈值"> <div id="stamp-pill-main" class="stamp-pill-main">
 <img id="header-stamp-icon" class="stamp-ico-sm" alt="" /> <span class="stamp-label">印章</span> <span id="stamp-count" class="stamp-count mono">--</span> <span id="stamp-limit-cap" class="stamp-limit-cap mono hidden"></span>
 <span id="stamp-warn-badge" class="stamp-warn-badge hidden">已满额·暂停领</span> </div> <span class="stamp-divider"></span> <button id="btn-refresh-stamp" class="stamp-refresh-btn" title="刷新印章余额">
@@ -28,7 +28,7 @@
 <div id="rest-progress-track" class="rest-progress-track hidden"> <div id="rest-progress-fill" class="rest-progress-fill"></div> </div> </section> <section class="card rewards-card">
 <button id="btn-battle-history" class="btn-battle-pill" title="查看逐局战报与收益明细"> <span>今日对局</span> <span id="battle-count" class="battle-count mono">0</span> <span class="btn-battle-unit">场</span>
 <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor"> <polygon points="1.5,1 6.5,4 1.5,7" /> </svg> </button> <div id="rewards-flow" class="rewards-flow">
-<span class="rewards-empty">今日暂无收益（点击左侧查看历史战报）</span> </div> </section> <section class="card log-card"> <div class="log-toolbar"> <div id="hud-left" class="hud-left"> <span class="log-title">实时日志</span>
+<span class="rewards-empty">今日暂无收益</span> </div> </section> <section class="card log-card"> <div class="log-toolbar"> <div id="hud-left" class="hud-left"> <span class="log-title">实时日志</span>
 <span id="log-summary-sub" class="log-sub">共 0 条</span> </div> <div class="log-tools-right"> <label class="checkbox-label"> <input type="checkbox" id="chk-auto-scroll" checked />
 <span>自动滚动</span> </label> <button id="btn-copy-summary" class="btn btn-chip">复制</button> <button id="btn-detail-logs" class="btn btn-chip btn-chip-blue"> <span>详细日志</span>
 <svg width="7" height="7" viewBox="0 0 8 8" fill="currentColor"> <polygon points="1.5,1 6.5,4 1.5,7" /> </svg> </button> <button id="btn-clear-summary" class="btn btn-chip btn-chip-muted">清空</button>
@@ -36,14 +36,15 @@
 <div class="modal modal-settings" role="dialog" aria-modal="true"> <div class="modal-header"> <span class="modal-title">设置</span> <button id="btn-close-settings" class="modal-close-btn" title="关闭">
 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"> <line x1="18" y1="6" x2="6" y2="18" /> <line x1="6" y1="6" x2="18" y2="18" />
 </svg> </button> </div> <div class="settings-layout"> <div class="settings-tab-wrap"> <div class="segmented-tabs" id="settings-tabs">
-<button class="seg-tab active" data-tab="sign"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>每日签到</span></button>
-<button class="seg-tab" data-tab="strategy"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="3" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="21"/><line x1="3" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="21" y2="12"/></svg><span>战斗与策略</span></button>
+<button class="seg-tab active" data-tab="strategy"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="3" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="21"/><line x1="3" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="21" y2="12"/></svg><span>战斗与策略</span></button>
 <button class="seg-tab" data-tab="rhythm"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg><span>节奏与领奖</span></button>
+<button class="seg-tab" data-tab="sign"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>每日签到</span></button>
 <button class="seg-tab" data-tab="notify"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span>推送通知</span></button>
 <button class="seg-tab" data-tab="system"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>运行与系统</span></button>
 <button class="seg-tab" data-tab="logs"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span>详细日志</span></button>
+<button class="seg-tab" data-tab="about"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg><span>关于</span></button>
 </div> </div>
-<div class="settings-body-card"> <div id="tab-pane-strategy" class="tab-pane"> <div class="form-grid-2"> <div class="form-field"> <div class="form-label-row">
+<div class="settings-body-card"> <div id="tab-pane-strategy" class="tab-pane active"> <div class="form-grid-2"> <div class="form-field"> <div class="form-label-row">
 <label class="form-label" for="set-rid">直播间号</label> <span class="help-tip" data-tip="留空默认 84452；填入纯数字房间号保存后记住，开局前自动核验。">?</span> </div>
 <input id="set-rid" class="input-ctrl mono" type="text" placeholder="默认 84452" /> </div> <div class="form-field"> <div class="form-label-row"> <label class="form-label">战斗模式</label>
 <span class="help-tip" data-tip="• 限伤（推荐）：单次受伤 5%~10%，低于 20% 立即回满。&#10;• 无敌：全程免疫伤害。">?</span> </div> <div class="segmented-ctrl" id="set-combat-mode">
@@ -77,32 +78,31 @@
 <button id="btn-claim-daily" class="btn btn-secondary btn-claim"> <svg class="btn-claim-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C9 3 12 8 12 8s3-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg> <span>领取每日任务</span> </button>
 <button id="btn-claim-ach" class="btn btn-secondary btn-claim"> <svg class="btn-claim-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg> <span>领取成就奖励</span> </button>
 </div> </div> <div id="tab-pane-system" class="tab-pane"> <div class="section-heading"> <span>运行偏好</span> </div> <div class="pref-list">
-<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-headless" /> <span>静默后台挂机</span>
-<span class="help-tip" data-tip="无头模式运行，桌面与任务栏不显示浏览器窗口；扫码登录仍弹可见窗口，下次开局生效。">?</span> </label> <span class="pref-hint">不弹出浏览器窗口</span> </div>
-<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-show-stamp" /> <span>顶栏显示印章余额</span> </label> <span class="pref-hint">登录后每 10 分钟静默刷新</span> </div>
-<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-auto-schedule" /> <span>定时自动挂机</span>
-<span class="help-tip" data-tip="后台待机时每小时第 05 分（00:05~23:05）检查：优先查询服务端剩余免费体力，有体力则自动开局，无体力自动跳过（查不到时按本地场次兜底）。">?</span> </label> <span class="pref-hint">每小时 05 分检查，无体力跳过</span> </div>
+<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-headless" /> <span>静默后台</span>
+<span class="help-tip" data-tip="无头模式运行，桌面与任务栏不显示浏览器窗口；扫码登录仍弹可见窗口，下次开局生效。">?</span> </label> <span class="pref-hint">隐藏浏览器</span> </div>
+<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-show-stamp" /> <span>顶栏显示印章</span> </label> <span class="pref-hint">每 10 分钟刷新</span> </div>
+<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-auto-schedule" /> <span>定时挂机</span>
+<span class="help-tip" data-tip="后台待机时每小时第 05 分（00:05~23:05）检查：优先查询服务端剩余免费体力，有体力则自动开局，无体力自动跳过（查不到时按本地场次兜底）。">?</span> </label> <span class="pref-hint">每小时 05 分检测体力</span> </div>
 </div> <div class="section-heading section-heading-mt"> <span>账号与数据</span> </div> <div class="sys-info-list"> <div class="sys-info-row"> <span class="sys-info-key">当前账号</span>
 <span id="sys-account-val" class="sys-info-val">未登录</span> </div> <div class="sys-info-row"> <span class="sys-info-key">陪伴印章</span> <span id="sys-stamp-val" class="sys-info-val mono">--</span>
-</div> <div class="sys-info-row"> <span class="sys-info-key">数据目录</span> <div class="sys-dir-right"> <span id="sys-data-dir" class="sys-info-val mono"></span>
+</div> <div class="sys-info-row"> <span class="sys-info-key">数据目录</span> <div class="sys-dir-right"> <span id="sys-data-dir" class="sys-info-val sys-data-dir mono"></span>
 <button id="btn-open-dir" class="btn-inline-link"> <span>打开目录</span>
 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /> <polyline points="15 3 21 3 21 9" /> <line x1="10" y1="14" x2="21" y2="3" /> </svg> </button> </div> </div> </div> </div>
-<div id="tab-pane-notify" class="tab-pane"> <div class="section-heading"> <span>消息推送通知</span>
-<span class="help-tip" data-tip="• Server酱（微信）：支持 Markdown，免费版每日 5 条额度；留空读取 .env 中 SERVERCHAN_SENDKEY。&#10;• Qmsg酱（QQ）：每日 500 条，限流 1 条/3 秒，自动转纯文本；留空读取 .env 中 QMSG_KEY。&#10;• PushPlus：支持中国移动新消息 ClawBot（cmcc）、微信 ClawBot（clawbot）与微信公众号（wechat）；留空读取 .env 中 PUSHPLUS_TOKEN。">?</span> </div>
-<div class="pref-list"> <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-enabled" /> <span>启用消息推送通知</span> </label> <span class="pref-hint">关闭后不再发送任何推送</span> </div> </div>
+<div id="tab-pane-notify" class="tab-pane">
+<div class="pref-list"> <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-enabled" /> <span>启用推送</span> <span class="help-tip" data-tip="• Server酱（微信）：支持 Markdown，免费版每日 5 条额度。&#10;• Qmsg酱（QQ）：每日 500 条，限流 1 条/3 秒，自动转纯文本。&#10;• PushPlus：支持中国移动新消息 ClawBot（cmcc）、微信 ClawBot（clawbot）与微信公众号（wechat）。">?</span> </label> </div> </div>
 <div id="notify-fields-wrap" class="notify-fields-wrap">
 <div class="form-field notify-key-field"> <div class="form-label-row"> <label class="form-label" for="set-notify-provider">推送渠道</label> <span id="notify-test-hint" class="pref-hint notify-inline-hint">免费版每日 5 条额度</span> </div>
 <select id="set-notify-provider" class="select-ctrl">
-  <option value="serverchan">Server酱（微信 · Markdown）</option>
+  <option value="serverchan">Server酱（微信）</option>
   <option value="qmsg">Qmsg酱（QQ · 每日 500 条）</option>
   <option value="pushplus">PushPlus（ClawBot / 微信）</option>
 </select> </div>
 <div id="notify-serverchan-fields" class="form-field notify-key-field"> <div class="form-label-row"> <label class="form-label" for="set-notify-sendkey">SendKey</label>
-<span class="help-tip" data-tip="留空则回退读取环境变量或本地 .env 中的 SERVERCHAN_SENDKEY；填写后优先使用此处配置的密钥。">?</span> </div>
+<span class="help-tip" data-tip="在 Server酱 控制台获取 SendKey。">?</span> </div>
 <div class="notify-key-row">
   <div class="input-pwd-wrap">
-    <input id="set-notify-sendkey" class="input-ctrl input-pwd mono" type="password" placeholder="留空则读取环境变量 / .env 中的 SERVERCHAN_SENDKEY" />
+    <input id="set-notify-sendkey" class="input-ctrl input-pwd mono" type="password" placeholder="请输入 SendKey" />
     <button type="button" id="btn-toggle-sendkey" class="input-eye-btn" title="显示 / 隐藏密钥"></button>
   </div>
   <button type="button" id="btn-test-notify-sc" class="btn btn-test-ghost">
@@ -112,10 +112,10 @@
 </div> </div>
 <div id="notify-qmsg-fields" class="hidden">
 <div class="form-field notify-key-field"> <div class="form-label-row"> <label class="form-label" for="set-notify-qmsg-key">Qmsg API Key</label>
-<span class="help-tip" data-tip="在 https://qmsg.zendee.cn/ 控制台获取 API Key；留空则读取环境变量 / .env 中的 QMSG_KEY。">?</span> </div>
+<span class="help-tip" data-tip="在 https://qmsg.zendee.cn/ 控制台获取 API Key。">?</span> </div>
 <div class="notify-key-row">
   <div class="input-pwd-wrap">
-    <input id="set-notify-qmsg-key" class="input-ctrl input-pwd mono" type="password" placeholder="留空则读取环境变量 / .env 中的 QMSG_KEY" />
+    <input id="set-notify-qmsg-key" class="input-ctrl input-pwd mono" type="password" placeholder="请输入 Qmsg API Key" />
     <button type="button" id="btn-toggle-qmsg-key" class="input-eye-btn" title="显示 / 隐藏密钥"></button>
   </div>
   <button type="button" id="btn-test-notify-qmsg" class="btn btn-test-ghost">
@@ -129,10 +129,10 @@
 </div>
 <div id="notify-pushplus-fields" class="hidden">
 <div class="form-field notify-key-field"> <div class="form-label-row"> <label class="form-label" for="set-notify-pushplus-token">PushPlus Token</label>
-<span class="help-tip" data-tip="在 https://www.pushplus.plus/ 获取 Token；留空则读取环境变量 / .env 中的 PUSHPLUS_TOKEN。">?</span> </div>
+<span class="help-tip" data-tip="在 https://www.pushplus.plus/ 获取 Token。">?</span> </div>
 <div class="notify-key-row">
   <div class="input-pwd-wrap">
-    <input id="set-notify-pushplus-token" class="input-ctrl input-pwd mono" type="password" placeholder="留空则读取环境变量 / .env 中的 PUSHPLUS_TOKEN" />
+    <input id="set-notify-pushplus-token" class="input-ctrl input-pwd mono" type="password" placeholder="请输入 PushPlus Token" />
     <button type="button" id="btn-toggle-pushplus-token" class="input-eye-btn" title="显示 / 隐藏 Token"></button>
   </div>
   <button type="button" id="btn-test-notify-pp" class="btn btn-test-ghost">
@@ -149,47 +149,89 @@
 </select> </div>
 </div>
 <div class="full-divider notify-divider"></div> <div class="section-heading"> <span>内容与触发</span> </div>
-<div class="pref-list">
-<div class="pref-row"> <label class="form-label" for="set-notify-detail-mode" style="margin:0;">推送内容风格</label>
-<select id="set-notify-detail-mode" class="select-ctrl" style="width:240px;height:32px;padding:4px 10px;">
-  <option value="detail">详细（含策略/收益列表/报错详情）</option>
-  <option value="brief">精简（账号/局数/陪伴印章）</option>
+<div class="form-field notify-style-field"> <label class="form-label" for="set-notify-detail-mode">推送内容风格</label>
+<select id="set-notify-detail-mode" class="select-ctrl">
+  <option value="detail">详细（含策略、收益与报错）</option>
+  <option value="brief">精简（账号、局数与印章）</option>
 </select> </div>
-<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-complete" /> <span>正常完成 / 体力耗尽</span> </label> <span class="pref-hint">一次挂机结束仅发 1 条</span> </div>
-<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-error" /> <span>异常报错 / 连续失败退出</span> </label> <span class="pref-hint">付费拦截有自动兜底，不发送推送</span> </div> </div>
+<div class="pref-list" style="margin-top: 12px;">
+<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-complete" /> <span>完成 / 耗尽体力</span> </label> <span class="pref-hint">结束发 1 条</span> </div>
+<div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-error" /> <span>异常 / 连续失败</span> </label> <span class="pref-hint">不含已兜底的付费拦截</span> </div> </div>
 </div> </div>
-<div id="tab-pane-sign" class="tab-pane active"> <div class="section-heading"> <span>每日签到（纯 HTTP）</span>
-<span class="help-tip" data-tip="复用当前登录账号的斗鱼 Cookie 与 48h 自动续签，无需开浏览器即可执行。">?</span> </div>
+<div id="tab-pane-sign" class="tab-pane"> <div class="section-heading"> <span>自动签到</span>
+<span class="help-tip" data-tip="纯 HTTP 静默执行：复用当前登录账号的斗鱼 Cookie 与 48h 自动续签，无需打开浏览器。">?</span> </div>
 <div class="pref-list">
-  <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-sign-enabled" /> <span>启用每日自动签到</span> </label> <span id="sign-status-hint" class="pref-hint">00:05~00:45 随机早签，22:00~22:59 静默晚补</span> </div>
+  <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-sign-enabled" /> <span>每日自动签到</span> </label> <span id="sign-status-hint" class="pref-hint">00:05~00:45 早签 · 22 点晚补</span> </div>
 </div>
 <div class="full-divider notify-divider"></div>
 <div class="section-heading"> <span>签到项目</span> </div>
-<div class="form-grid-2" id="sign-opts-wrap" style="gap: 10px 18px; margin-bottom: 12px;">
-  <label class="checkbox-label"><input type="checkbox" id="set-sign-client" /><span>客户端模拟签到</span></label>
-  <label class="checkbox-label"><input type="checkbox" id="set-sign-yuba" /><span>关注鱼吧签到</span></label>
-  <label class="checkbox-label"><input type="checkbox" id="set-sign-fanshome" /><span>粉丝家园签到</span></label>
-  <label class="checkbox-label"><input type="checkbox" id="set-sign-points" /><span>活动中心签到领积分</span></label>
-  <label class="checkbox-label"><input type="checkbox" id="set-sign-watchpoints" /><span>看直播领积分</span></label>
-  <label class="checkbox-label"><input type="checkbox" id="set-sign-stardiscover" /><span>星推日常任务</span></label>
+<div class="sign-opts-grid" id="sign-opts-wrap">
+  <label class="checkbox-label"><input type="checkbox" id="set-sign-client" /><span>客户端</span></label>
+  <label class="checkbox-label"><input type="checkbox" id="set-sign-yuba" /><span>鱼吧</span></label>
+  <label class="checkbox-label"><input type="checkbox" id="set-sign-fanshome" /><span>粉丝家园</span></label>
+  <label class="checkbox-label"><input type="checkbox" id="set-sign-points" /><span>活动中心</span></label>
+  <label class="checkbox-label"><input type="checkbox" id="set-sign-watchpoints" /><span>看直播</span></label>
+  <label class="checkbox-label"><input type="checkbox" id="set-sign-stardiscover" /><span>星推任务</span></label>
+  <label class="checkbox-label"><input type="checkbox" id="set-sign-leveltask" /><span>等级经验</span></label>
 </div>
+<div class="sign-rule-divider"></div>
 <div class="pref-list">
-  <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-sign-star-follow" /> <span>允许星推临时关注 / 取关</span> </label> <span class="pref-hint">默认开启；仅取关本工具关注的主播</span> </div>
+  <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-sign-star-follow" /> <span>星推临时关注</span> </label> <span class="pref-hint">仅取关工具新增，已跳过口令弹幕</span> </div>
 </div>
-<div style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;">
-  <span class="pref-hint">星推口令弹幕已默认安全跳过</span>
+<div class="sign-action-footer">
   <button type="button" id="btn-run-sign-now" class="btn btn-secondary"><span>立即签到</span></button>
 </div>
 </div>
 <div id="tab-pane-logs" class="tab-pane tab-pane-logs"> <div class="detail-log-toolbar"> <span id="detail-log-count" class="detail-log-count mono">共 0 / 1000 条</span>
-<div class="detail-log-filters"> <button type="button" id="btn-view-timeout-shot" class="btn btn-chip" title="查看最近一次开局加载超时诊断截图">超时截图</button> <select id="detail-level-filter" class="select-ctrl select-sm"> <option value="all">全部级别</option> <option value="pick">选卡决策</option> <option value="dim">局内采样</option>
+<div class="detail-log-filters"> <select id="detail-level-filter" class="select-ctrl select-sm"> <option value="all">全部级别</option> <option value="pick">选卡决策</option> <option value="dim">局内采样</option>
 <option value="err">警告与异常</option> </select> <div class="search-box-wrap"> <input id="detail-search-input" class="input-ctrl input-search" type="text" placeholder="搜索日志..." />
 <button id="btn-clear-search" class="search-clear-btn hidden" title="清除搜索"> <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-<line x1="18" y1="6" x2="6" y2="18" /> <line x1="6" y1="6" x2="18" y2="18" /> </svg> </button> </div> </div> </div> <div id="detail-terminal" class="terminal detail-terminal"></div> </div> </div> </div>
+<line x1="18" y1="6" x2="6" y2="18" /> <line x1="6" y1="6" x2="18" y2="18" /> </svg> </button> </div> </div> </div> <div id="detail-terminal" class="terminal detail-terminal"></div> </div>
+<div id="tab-pane-about" class="tab-pane">
+  <div class="about-hero">
+    <span class="about-name">MagicKnightBot</span>
+    <span id="about-version" class="app-version mono">v0.0.9</span>
+  </div>
+  <div class="sys-info-list">
+    <div class="sys-info-row">
+      <span class="sys-info-key">作者</span>
+      <span class="sys-info-val">MangoGreenTea</span>
+    </div>
+    <div class="sys-info-row">
+      <span class="sys-info-key">GitHub 项目</span>
+      <a class="btn-inline-link mono" href="https://github.com/MangoGreenTeaz/MagicKnightBot" target="_blank" rel="noopener noreferrer">MangoGreenTeaz/MagicKnightBot</a>
+    </div>
+    <div class="sys-info-row">
+      <span class="sys-info-key">发行版下载</span>
+      <a class="btn-inline-link" href="https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+    </div>
+    <div class="sys-info-row">
+      <span class="sys-info-key">问题反馈</span>
+      <a class="btn-inline-link" href="https://github.com/MangoGreenTeaz/MagicKnightBot/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>
+    </div>
+    <div class="sys-info-row">
+      <span class="sys-info-key">开源协议</span>
+      <span class="sys-info-val mono">MIT</span>
+    </div>
+    <div class="sys-info-row">
+      <span class="sys-info-key">参考致谢</span>
+      <span class="about-refs">
+        <a class="btn-inline-link" href="https://github.com/qlingzzmm01/douyu-magic-knight" target="_blank" rel="noopener noreferrer">douyu-magic-knight</a>
+        <span class="about-ref-sep">·</span>
+        <a class="btn-inline-link" href="https://github.com/xayahcore/DouyuEx-RL" target="_blank" rel="noopener noreferrer">DouyuEx-RL</a>
+      </span>
+    </div>
+  </div>
+  <div class="rule-preview-card about-notice">
+    <div class="rule-preview-title"><span class="blue-dot"></span><span>使用声明</span></div>
+    <div class="rule-preview-text">本软件完全免费开源，仅用于个人学习与技术交流，严禁倒卖或用于商业用途。登录态与配置仅保存在本机，不上传任何账号数据。</div>
+  </div>
+</div>
+</div> </div>
 <div class="modal-footer" id="settings-footer"> <div id="settings-footer-config" class="footer-row"> <button id="btn-reset-defaults" class="btn btn-secondary">恢复默认</button> <div class="footer-right">
 <button id="btn-cancel-settings" class="btn btn-secondary">取消</button> <button id="btn-save-settings" class="btn btn-primary">保存设置</button> </div> </div>
 <div id="settings-footer-logs" class="footer-row hidden"> <button id="btn-clear-detail-logs" class="btn btn-secondary">清空日志</button> <div class="footer-right">
-<button id="btn-export-detail-logs" class="btn btn-secondary">导出日志</button> <button id="btn-copy-detail-logs" class="btn btn-primary">复制全部</button>
+<button type="button" id="btn-view-timeout-shot" class="btn btn-secondary" title="查看最近一次开局加载超时诊断截图">超时截图</button> <button id="btn-export-detail-logs" class="btn btn-secondary">导出日志</button> <button id="btn-copy-detail-logs" class="btn btn-primary">复制全部</button>
 <button id="btn-close-detail-logs" class="btn btn-secondary">关闭</button> </div> </div> </div> </div> </div> <div id="history-backdrop" class="modal-backdrop hidden">
 <div class="modal modal-history" role="dialog" aria-modal="true"> <div class="modal-header modal-header-hist"> <div class="hist-title-wrap"> <span class="modal-title">战报与收益明细</span>
 <span id="hist-subtitle" class="hist-subtitle">共 0 场</span> </div> <div class="hist-date-nav"> <button id="btn-hist-prev" class="icon-square-btn" title="前一天">

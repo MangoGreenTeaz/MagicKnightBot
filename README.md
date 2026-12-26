@@ -12,6 +12,7 @@
 - 🖥️ **桌面 & Web 控制台**：支持公网鉴权、防爆破与网页扫码登录
 - 🎯 **战斗与策略**：限伤 / 无敌模式，智能选卡与换英雄（周成就自动接力永久）
 - 🎁 **静默领奖**：自动/手动领取任务与成就，支持印章上限控领
+- ✅ **每日签到**：支持自动签到、领积分与等级经验
 - ⏰ **7×24 与推送**：每小时定时检测体力开局；支持 Server酱 / Qmsg / PushPlus（含精简/详细模式）
 - 🛡️ **安全兜底**：严禁自动消耗鱼翅开局，体力耗尽或遇付费弹窗立即停止
 
@@ -52,6 +53,13 @@ sudo systemctl daemon-reload && sudo systemctl enable --now magicknightbot-web
 
 ---
 
+## 🙏 参考致谢
+
+- [douyu-magic-knight](https://github.com/qlingzzmm01/douyu-magic-knight)
+- [DouyuEx-RL](https://github.com/xayahcore/DouyuEx-RL)
+
+---
+
 ## 📄 免责声明
 
-仅供技术学习，勿用于商业用途。
+本软件完全免费开源，仅供技术学习与交流，严禁倒卖或用于商业用途。

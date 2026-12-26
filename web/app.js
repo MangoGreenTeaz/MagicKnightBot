@@ -174,7 +174,7 @@ $("battle-count").textContent = String(state.stats.battle_count || 0); const flo
 CORE_REWARD_ORDER.forEach((k) => { if ((Number(tot[k]) || 0) > 0) items.push([k, tot[k]]); }); Object.keys(tot)
 .sort()
 .forEach((k) => { if (!CORE_REWARD_ORDER.includes(k) && (Number(tot[k]) || 0) > 0) { items.push([k, tot[k]]); } }); if (items.length === 0) { const empty = document.createElement("span");
-empty.className = "rewards-empty"; empty.textContent = (state.stats.battle_count || 0) > 0 ? "今日暂无收益" : "今日暂无收益（点击左侧查看历史战报）"; flow.appendChild(empty); return; } items.forEach(([name, val]) => { const pill = document.createElement("div"); pill.className = "reward-pill";
+empty.className = "rewards-empty"; empty.textContent = "今日暂无收益"; flow.appendChild(empty); return; } items.forEach(([name, val]) => { const pill = document.createElement("div"); pill.className = "reward-pill";
 const formatted = `+${fmtNumComma(val)}`; pill.setAttribute("data-tip", `${name} · 今日新增 ${formatted}`); const iconUri = state.icons.reward_icons[name]; if (iconUri) { const img = document.createElement("img");
 img.className = "reward-ico-18"; img.src = iconUri; img.alt = dispRewardName(name); pill.appendChild(img); } else { const lbl = document.createElement("span"); lbl.style.fontSize = "12px";
 lbl.style.color = "var(--text-sub)"; lbl.textContent = dispRewardName(name); pill.appendChild(lbl); } const valEl = document.createElement("span"); const rCls = rewardBadgeClass(name); if (rCls) pill.classList.add(rCls); valEl.className = rCls ? `reward-val mono ${rCls}` : "reward-val mono"; valEl.textContent = formatted; pill.appendChild(valEl); flow.appendChild(pill); }); } function renderHudLeft() {
@@ -230,8 +230,8 @@ function syncSettingsSubControls() { const g = $("set-global-strategy").value; c
 $("set-skill-strategy").disabled = locked; $("set-hero-strategy").disabled = locked; $("skill-select-wrap").classList.toggle("locked", locked); $("hero-select-wrap").classList.toggle("locked", locked);
 $("skill-strategy-label").classList.toggle("muted", locked); $("hero-strategy-label").classList.toggle("muted", locked); syncAllCustomSelects(); updateRulePreview(); } function updateRulePreview() { const g = $("set-global-strategy").value;
 const s = $("set-skill-strategy").value; const h = $("set-hero-strategy").value; const mode = document.querySelector("#set-combat-mode .seg-opt.active")?.dataset.val || "limit_dmg";
-const modeTxt = mode === "god" ? "无敌模式" : "限伤模式"; let text = ""; if (g === "default") { text = `${modeTxt} · 保持当前出战英雄不变，局内按默认强度权重自动选卡，以最高通关稳定性与单局效率为主。`; } else if (g === "weekly_perm_optimal") {
-text = `${modeTxt} · 优先推进本周未满 30 次的主动技能与已解锁英雄；周成就全部达标后，自动无缝接力未完成的永久成就技能，适合长期挂机全托管。`; } else { text = `${modeTxt} · 自由组合「${SKILL_LABELS[s] || s}」与「${HERO_LABELS[h] || h}」，满足定向刷取特定技能或英雄成就的需求。`; }
+const modeTxt = mode === "god" ? "无敌" : "限伤"; let text = ""; if (g === "default") { text = `${modeTxt} · 不切英雄，按默认强度选卡，优先稳过与效率。`; } else if (g === "weekly_perm_optimal") {
+text = `${modeTxt} · 优先冲周成就 30 场，达标后自动接力永久成就。`; } else { text = `${modeTxt} · 自定义「${SKILL_LABELS[s] || s}」与「${HERO_LABELS[h] || h}」，定向刷成就。`; }
 $("rule-preview-text").textContent = text; } function populateSettingsForm() { const cfg = state.config; $("set-rid").value = cfg.rid || ""; const mode = cfg.combat_mode || "limit_dmg";
 document.querySelectorAll("#set-combat-mode .seg-opt").forEach((b) => { b.classList.toggle("active", b.dataset.val === mode); }); $("set-global-strategy").value = cfg.global_strategy || "default";
 $("set-skill-strategy").value = cfg.skill_strategy || "default"; $("set-hero-strategy").value = cfg.hero_strategy || "default"; syncSettingsSubControls();
@@ -286,23 +286,23 @@ $("set-notify-complete").checked = cfg.notify_on_complete !== false;
 $("set-notify-error").checked = cfg.notify_on_error !== false;
 const sOpts = cfg.sign_opts || {};
 $("set-sign-enabled").checked = Boolean(cfg.sign_enabled);
-["client", "yuba", "fanshome", "points", "watchpoints", "stardiscover"].forEach((k) => {
+["client", "yuba", "fanshome", "points", "watchpoints", "stardiscover", "leveltask"].forEach((k) => {
   if ($(`set-sign-${k}`)) $(`set-sign-${k}`).checked = sOpts[k] !== false;
 });
 if ($("set-sign-star-follow")) $("set-sign-star-follow").checked = Boolean(cfg.sign_star_allow_follow);
 if ($("sign-status-hint") && state.signState) {
   $("sign-status-hint").textContent = state.signState.signed_today
     ? `今日已完成（${state.signState.last_date || ""}）`
-    : "每日首次定时检查时自动执行";
+    : "00:05~00:45 早签 · 22 点晚补";
 }
 const acc = state.account; $("sys-account-val").textContent = acc.logged_in
 ? `${acc.nickname || "已登录"}${acc.uid ? ` (UID: ${acc.uid})` : ""}`
 : "未登录"; $("sys-stamp-val").textContent =
 state.stamp.count !== null && state.stamp.count !== undefined
 ? `${fmtNumComma(state.stamp.count)} 枚`
-: "--"; $("sys-data-dir").textContent = state.dataDir || ""; } function switchSettingsTab(tab) { state.settingsTab = tab; document.querySelectorAll("#settings-tabs .seg-tab").forEach((b) => {
-b.classList.toggle("active", b.dataset.tab === tab); }); ["strategy", "rhythm", "sign", "notify", "system", "logs"].forEach((t) => { const p = $(`tab-pane-${t}`); if (p) p.classList.toggle("active", t === tab); }); const isLogs = tab === "logs";
-$("settings-footer-config").classList.toggle("hidden", isLogs); $("settings-footer-logs").classList.toggle("hidden", !isLogs); if (isLogs) { renderDetailLogsFull(); } } function openSettings(defaultTab = "sign") {
+: "--"; const dirEl = $("sys-data-dir"); dirEl.textContent = state.dataDir || ""; dirEl.title = state.dataDir || ""; const avEl = $("about-version"); const hvEl = $("app-version"); if (avEl && hvEl) avEl.textContent = hvEl.textContent || ""; } function switchSettingsTab(tab) { state.settingsTab = tab; document.querySelectorAll("#settings-tabs .seg-tab").forEach((b) => {
+b.classList.toggle("active", b.dataset.tab === tab); }); ["strategy", "rhythm", "sign", "notify", "system", "logs", "about"].forEach((t) => { const p = $(`tab-pane-${t}`); if (p) p.classList.toggle("active", t === tab); }); const isLogs = tab === "logs";
+$("settings-footer-config").classList.toggle("hidden", isLogs); $("settings-footer-logs").classList.toggle("hidden", !isLogs); if (isLogs) { renderDetailLogsFull(); } } function openSettings(defaultTab = "strategy") {
 populateSettingsForm(); switchSettingsTab(defaultTab); $("settings-backdrop").classList.remove("hidden"); } function closeSettings() { $("settings-backdrop").classList.add("hidden"); } async function saveSettings() {
 const ridRaw = ($("set-rid").value || "").trim(); if (ridRaw && (!/^\d+$/.test(ridRaw) || parseInt(ridRaw, 10) <= 0)) { await showDialog({ title: "输入错误", message: "直播间号必须是大于 0 的纯数字（留空则使用默认 84452）", showCancel: false });
 return; } const mode = document.querySelector("#set-combat-mode .seg-opt.active")?.dataset.val || "limit_dmg"; const gStrat = $("set-global-strategy").value; let skStrat = $("set-skill-strategy").value;
@@ -332,6 +332,7 @@ sign_opts: {
   points: Boolean($("set-sign-points") && $("set-sign-points").checked),
   watchpoints: Boolean($("set-sign-watchpoints") && $("set-sign-watchpoints").checked),
   stardiscover: Boolean($("set-sign-stardiscover") && $("set-sign-stardiscover").checked),
+  leveltask: Boolean($("set-sign-leveltask") && $("set-sign-leveltask").checked),
 },
 sign_star_allow_follow: Boolean($("set-sign-star-follow") && $("set-sign-star-follow").checked), };
 const res = await api()?.save_config(payload); if (res && res.config) { state.config = res.config; if (typeof res.stamp_warn === "boolean") state.stamp.warn = res.stamp_warn; renderHeader(); renderConsole();
@@ -459,7 +460,7 @@ await api()?.refresh_stamp_balance(); }; const _runSignNow = async () => {
 };
 if ($("btn-quick-sign")) $("btn-quick-sign").onclick = _runSignNow;
 if ($("btn-run-sign-now")) $("btn-run-sign-now").onclick = _runSignNow;
-$("btn-open-settings").onclick = () => openSettings("sign"); $("round-mode-select").onchange = async () => { const mode = $("round-mode-select").value;
+$("btn-open-settings").onclick = () => openSettings("strategy"); $("round-mode-select").onchange = async () => { const mode = $("round-mode-select").value;
 state.config.round_mode = mode; renderConsole(); await api()?.save_round_config(mode, parseInt($("custom-rounds-input").value, 10) || 1); }; $("custom-rounds-input").onchange = async () => {
 const cnt = Math.max(1, parseInt($("custom-rounds-input").value, 10) || 1); $("custom-rounds-input").value = cnt; state.config.custom_rounds = cnt; await api()?.save_round_config($("round-mode-select").value, cnt); };
 $("btn-battle-history").onclick = openBattleHistory; $("btn-copy-summary").onclick = () => { const txt = state.summaryLogs.map((e) => (e.ts ? `${e.ts}  ${e.text}` : e.text)).join("\n"); copyText(txt, "已复制主界面运行日志"); };

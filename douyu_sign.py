@@ -26,7 +26,7 @@ DEFAULT_UA = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-SIGN_KEYS = ("client", "yuba", "fanshome", "points", "watchpoints", "stardiscover")
+SIGN_KEYS = ("client", "yuba", "fanshome", "points", "watchpoints", "stardiscover", "leveltask")
 SIGN_LABELS = {
     "client": "客户端模拟签到",
     "yuba": "关注鱼吧签到",
@@ -34,6 +34,7 @@ SIGN_LABELS = {
     "points": "活动中心签到领积分",
     "watchpoints": "看直播领积分",
     "stardiscover": "星推日常任务",
+    "leveltask": "等级任务领经验",
 }
 SIGN_POINTS_BENIGN_CODES = frozenset((31202, 31200, 31000, 31203, 31204))
 WATCH_STATUS_UNWATCHED = 1
@@ -650,42 +651,167 @@ def sign_stardiscover(sess, rid=84452, allow_follow=False, pending_rids=None,
     res["skipped"] += 1
     _emit(res, log_fn, "【星推弹幕】纯 HTTP 模式已默认安全跳过（避免打扰主播）", "dim")
 
-    # (5) 任务4：关注 5 名新主播（默认关闭，仅显式开启后执行）
+    # (5) 任务4：关注 5 名新主播（先拉既有关注白名单，绝不误取关用户原本关注的主播）
     if not allow_follow:
-        _emit(res, log_fn, "【星推关注】已关闭（默认安全关闭，可在设置 → 每日签到中手动开启）", "dim")
-        return res
-
-    task_res = sess.get_json(f"https://www.douyu.com/japi/livebiznc/web/anchorstardiscover/user/task/list?rid={query_rid}")
-    tlist = ((task_res or {}).get("data") or {}).get("taskList") if isinstance(task_res, dict) else None
-    t4 = next((t for t in (tlist or []) if int(t.get("type") or 0) == 4), None)
-    completed = int((t4 or {}).get("curCompleteNum") or 0)
-    target = 5
-    if completed >= target:
-        _emit(res, log_fn, f"【星推关注】今日关注任务已达成 ({completed}/{target})", "dim")
-        return res
-
-    followed_now = []
-    for cand in star_rids:
+        _emit(res, log_fn, "【星推关注】已关闭（可在设置 → 每日签到中开启）", "dim")
+    else:
+        task_res = sess.get_json(f"https://www.douyu.com/japi/livebiznc/web/anchorstardiscover/user/task/list?rid={query_rid}")
+        tlist = ((task_res or {}).get("data") or {}).get("taskList") if isinstance(task_res, dict) else None
+        t4 = next((t for t in (tlist or []) if int(t.get("type") or 0) == 4), None)
+        completed = int((t4 or {}).get("curCompleteNum") or 0)
+        target = 5
         if completed >= target:
-            break
-        if cand in owned:
-            continue
-        fa = _follow(cand)
-        if isinstance(fa, dict) and (int(fa.get("error", -1)) == 0 or int(fa.get("code", -1)) == 0):
-            owned.add(cand)
-            _persist_pending()
-            followed_now.append(cand)
-            completed += 1
-            res["ok"] += 1
-        time.sleep(0.35)
-    if followed_now:
-        time.sleep(0.6)
-        unfollowed = sum(1 for x in followed_now if _try_unfollow(x))
-        if unfollowed < len(followed_now):
-            res["fail"] += (len(followed_now) - unfollowed)
-            _emit(res, log_fn, f"【星推关注】已关注 {len(followed_now)} 位，取关成功 {unfollowed}/{len(followed_now)}，其余已记入待取关白名单", "warn")
+            _emit(res, log_fn, f"【星推关注】今日关注任务已达成 ({completed}/{target})", "dim")
         else:
-            _emit(res, log_fn, f"【星推关注】已完成关注并全部安全取关 ({unfollowed}/{len(followed_now)})", "win")
+            existing_follows = set()
+            follow_list_res = sess.get_json("https://www.douyu.com/wgapi/livenc/liveweb/follow/list?page=1428")
+            fl_data = ((follow_list_res or {}).get("data") or {}).get("list") if isinstance(follow_list_res, dict) else None
+            for it in (fl_data or []):
+                fr = str((it or {}).get("room_id") or "").strip()
+                if fr:
+                    existing_follows.add(fr)
+
+            processed = {query_rid}
+            cand_queue = [r for r in star_rids if r and r not in existing_follows and r not in processed and r not in owned]
+            src_idx = 0
+
+            def _pull_more_candidates():
+                nonlocal src_idx
+                src_rid = star_rids[src_idx] if src_idx < len(star_rids) else query_rid
+                src_idx += 1
+                intro_res = sess.get_json(f"https://www.douyu.com/japi/livebiznc/web/anchorstardiscover/user/task/follow/introduce?rid={src_rid}")
+                intro_list = ((intro_res or {}).get("data") or {}).get("list") if isinstance(intro_res, dict) else None
+                for it in (intro_list or []):
+                    cr = str((it or {}).get("rid") or (it or {}).get("rId") or "").strip()
+                    if cr and cr not in existing_follows and cr not in processed and cr not in owned and cr not in cand_queue:
+                        cand_queue.append(cr)
+
+            _pull_more_candidates()
+            followed_now = []
+            follow_fail = 0
+            attempts = 0
+            while completed < target and attempts < 25:
+                attempts += 1
+                if not cand_queue:
+                    if src_idx < len(star_rids) + 3:
+                        _pull_more_candidates()
+                    if not cand_queue:
+                        break
+                cand = cand_queue.pop(0)
+                if not cand or cand in processed or cand in existing_follows or cand in owned:
+                    continue
+                processed.add(cand)
+                fa = _follow(cand)
+                err_code = None
+                if isinstance(fa, dict):
+                    if fa.get("error") is not None:
+                        err_code = int(fa.get("error"))
+                    elif fa.get("code") is not None:
+                        err_code = int(fa.get("code"))
+                if err_code == 0:
+                    owned.add(cand)
+                    _persist_pending()
+                    followed_now.append(cand)
+                    completed += 1
+                    res["ok"] += 1
+                elif err_code == 1:
+                    # 1 = 早已关注，加入白名单保护，绝不取关
+                    existing_follows.add(cand)
+                else:
+                    follow_fail += 1
+                time.sleep(0.35)
+
+            if followed_now:
+                time.sleep(0.6)
+                unfollowed = sum(1 for x in followed_now if _try_unfollow(x))
+                if unfollowed < len(followed_now):
+                    res["fail"] += (len(followed_now) - unfollowed)
+                    _emit(res, log_fn, f"【星推关注】已关注 {len(followed_now)} 位，取关成功 {unfollowed}/{len(followed_now)}，其余已记入待取关白名单", "warn")
+                else:
+                    _emit(res, log_fn, f"【星推关注】已完成关注并全部安全取关 ({unfollowed}/{len(followed_now)})", "win")
+            elif follow_fail > 0:
+                res["fail"] += follow_fail
+                _emit(res, log_fn, f"【星推关注】关注失败 {follow_fail} 次（当前进度 {completed}/{target}）", "warn")
+            else:
+                _emit(res, log_fn, f"【星推关注】暂无可新增关注候选主播（当前进度 {completed}/{target}）", "dim")
+
+    # (6) 互动积分任务上报 (type=1，前 3 个星推直播间)
+    act_rids = star_rids[:3]
+    act_ok = 0
+    act_fail = 0
+    for srid in act_rids:
+        r1 = _report(srid, 1)
+        if isinstance(r1, dict) and int(r1.get("error", -1)) == 0:
+            act_ok += 1
+        else:
+            act_fail += 1
+        time.sleep(0.15)
+    if act_rids:
+        res["ok"] += act_ok
+        res["fail"] += act_fail
+        _emit(
+            res, log_fn,
+            f"【星推互动】完成 {act_ok} 个" + (f"，失败 {act_fail} 个" if act_fail else "") + f"（共 {len(act_rids)} 个）",
+            "win" if act_fail == 0 else "warn",
+        )
+    return res
+
+
+def sign_leveltask(sess, rid=84452, log_fn=None):
+    """7. 个人等级任务自动领取（对齐 DouyuEx-RL LevelTask.js）。"""
+    res = _mk_res("leveltask")
+    query_rid = str(int(rid)) if str(rid or "").isdigit() and int(rid) > 0 else "84452"
+    detail = sess.get_json(f"https://www.douyu.com/japi/interactnc/web/userLevel/userLevelDetail?rid={query_rid}")
+    task_ids = ((detail or {}).get("data") or {}).get("taskIds") if isinstance(detail, dict) else None
+    if not isinstance(task_ids, list) or not task_ids:
+        res["skipped"] = 1
+        _emit(res, log_fn, "【等级任务】暂未获取到任务列表，已跳过", "dim")
+        return res
+    ids_str = ",".join(str(x) for x in task_ids if str(x).strip())
+    if not ids_str:
+        res["skipped"] = 1
+        _emit(res, log_fn, "【等级任务】任务列表为空，已跳过", "dim")
+        return res
+    status_res = sess.get_json(f"https://www.douyu.com/japi/tasksys/userLevelTask/getTaskStatus?taskIds={ids_str}")
+    tlist = ((status_res or {}).get("data") or {}).get("list") if isinstance(status_res, dict) else None
+    if not isinstance(tlist, list):
+        res["fail"] = 1
+        _emit(res, log_fn, f"【等级任务】获取任务状态失败：{_api_err_text(status_res, '接口无响应')}", "warn")
+        return res
+
+    claimable = [
+        t for t in tlist
+        if isinstance(t, dict) and int(t.get("taskStatus") or 0) == 1 and int(t.get("prizeStatus") or 0) == 0
+    ]
+    if not claimable:
+        res["skipped"] = 1
+        _emit(res, log_fn, f"【等级任务】暂无可领取的等级任务奖励（共检查 {len(tlist)} 项）", "dim")
+        return res
+
+    ctn = sess.ctn
+    prize_texts = []
+    for t in claimable:
+        tid = t.get("taskId")
+        tname = str(t.get("name") or tid)
+        ret = sess.post_json(
+            "https://www.douyu.com/japi/tasksys/userLevelTask/getPrize",
+            data={"ctn": ctn, "taskIds": str(tid), "roomId": query_rid},
+            headers={"Referer": f"https://www.douyu.com/{query_rid}"},
+        )
+        plist = ((ret or {}).get("data") or {}).get("list") if isinstance(ret, dict) else None
+        if isinstance(ret, dict) and int(ret.get("error", -1)) == 0 and isinstance(plist, list):
+            res["ok"] += 1
+            for p in plist:
+                if isinstance(p, dict):
+                    prize_texts.append(f"{p.get('name', '奖励')}×{p.get('num', 1)}")
+        else:
+            res["fail"] += 1
+            _emit(res, log_fn, f"【等级任务】{tname} 领取失败：{_api_err_text(ret, '接口无响应')}", "warn")
+        time.sleep(0.2)
+
+    if res["ok"] > 0:
+        detail_txt = f"（{'、'.join(prize_texts[:6])}）" if prize_texts else ""
+        _emit(res, log_fn, f"【等级任务】成功领取 {res['ok']} 项{detail_txt}", "win")
     return res
 
 
@@ -723,6 +849,8 @@ def run_daily_sign(cookie_header, opts=None, rid=84452, allow_follow=False,
                     sess, rid=rid, allow_follow=bool(allow_follow),
                     pending_rids=pending_rids, save_pending_fn=save_pending_fn, log_fn=log_fn,
                 )
+            elif key == "leveltask":
+                r = sign_leveltask(sess, rid=rid, log_fn=log_fn)
             else:
                 continue
         except Exception as e:

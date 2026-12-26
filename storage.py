@@ -44,7 +44,7 @@ def _cfg_attr(name, default):
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 STATS_FILE = os.path.join(DATA_DIR, "daily_stats.json")
 AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
-APP_VERSION = "v0.0.8"
+APP_VERSION = "v0.0.9"
 
 
 def cleanup_old_logs(log_dir=None, keep_days=14):
@@ -105,6 +105,7 @@ DEFAULT_SIGN_OPTS = {
     "points": True,
     "watchpoints": True,
     "stardiscover": True,
+    "leveltask": True,
 }
 DEFAULT_SIGN_STAR_ALLOW_FOLLOW = True
 DEFAULT_STAMP_LIMIT_ENABLED = False

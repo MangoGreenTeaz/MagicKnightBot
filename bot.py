@@ -2938,7 +2938,8 @@ def open_login(timeout=900):
                 break
             except PWTimeoutError:
                 continue                       # 还没关，继续等
-            except Exception:
+            except Exception as e:
+                log("登录窗口监听结束: %s" % e)
                 break                          # 连接断了（浏览器被杀）
     finally:
         try:
