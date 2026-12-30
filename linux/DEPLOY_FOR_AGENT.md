@@ -32,7 +32,7 @@
 | **4. 必须删除** | 废弃残留与未知散落文件 | 确认新服务正常启动后**删除**（疑似用户私货先列表确认） |
 
 ### 1. 必须与仓库完全一致（强制覆盖）
-- **核心 Python 代码**：`bot.py`、`injected_js.py`、`qr_login.py`、`cdp_browser.py`、`storage.py`、`strategy.py`、`notifier.py`、`douyu_sign.py`、`desktop_app.py`、`web_server.py`、`server_cli.py`
+- **核心 Python 代码**：`bot.py`、`injected_js.py`、`qr_login.py`、`cdp_browser.py`、`storage.py`、`strategy.py`、`notifier.py`、`douyu_sign.py`、`qmx_redbag.py`、`desktop_app.py`、`web_server.py`、`server_cli.py`
 - **前端静态资源**：`web/`（整个目录镜像同步：`index.html`、`styles.css`、`app.js`）
 - **资源与模板**：`game_data/`（整个目录镜像同步）、`linux/`（`install_linux.sh`、`update.sh`、`magicknightbot-web.service`、`magicknightbot.service`、`DEPLOY_FOR_AGENT.md`、`README_LINUX.md`、`Dockerfile`）、`requirements.txt`、`.env.example`
 - **systemd 服务文件**：`/etc/systemd/system/magicknightbot-web.service`（更新后同步实际安装路径，执行 `sudo -n systemctl daemon-reload`）
@@ -79,7 +79,7 @@
    ls -la
    ```
    确认包含以下关键文件与目录：
-   - `server_cli.py`, `web_server.py`, `desktop_app.py`, `bot.py`, `injected_js.py`, `qr_login.py`, `cdp_browser.py`, `storage.py`, `strategy.py`, `notifier.py`, `douyu_sign.py`
+   - `server_cli.py`, `web_server.py`, `desktop_app.py`, `bot.py`, `injected_js.py`, `qr_login.py`, `cdp_browser.py`, `storage.py`, `strategy.py`, `notifier.py`, `douyu_sign.py`, `qmx_redbag.py`
    - `web/` (`index.html`, `styles.css`, `app.js`)
    - `game_data/` (`logo.png`, `icon.ico`, `icons/`, 技能/英雄数据)
    - `linux/` (`magicknightbot-web.service`, `install_linux.sh`, `update.sh`)
@@ -121,7 +121,7 @@ command -v chromium || command -v chromium-browser || command -v google-chrome
 ## Step 3：语法检查与基础状态校验
 
 ```bash
-python3 -m py_compile cdp_browser.py injected_js.py qr_login.py bot.py storage.py strategy.py notifier.py douyu_sign.py desktop_app.py web_server.py server_cli.py
+python3 -m py_compile cdp_browser.py injected_js.py qr_login.py bot.py storage.py strategy.py notifier.py douyu_sign.py qmx_redbag.py desktop_app.py web_server.py server_cli.py
 python3 server_cli.py --status
 ```
 - 期望：`py_compile` 无报错；`--status` 正常打印账号/战绩状态（因未带 `chrome_profile/`，显示未登录是正常现象）。

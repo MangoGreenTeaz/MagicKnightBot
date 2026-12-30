@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="zh-CN"> <head> <meta charset="UTF-8" /> <meta name="viewport" content="width=device-width, initial-scale=1.0" /> <title>MagicKnightBot</title> <link id="app-favicon" rel="icon" type="image/x-icon" href="/favicon.ico" /> <link rel="stylesheet" href="styles.css" />
-</head> <body> <div class="app-shell"> <header class="app-header"> <div class="header-left"> <span class="app-title">MagicKnightBot</span> <span id="app-version" class="app-version mono">v0.0.9</span> <a id="github-link" class="github-link" href="https://github.com/MangoGreenTeaz/MagicKnightBot" target="_blank" rel="noopener noreferrer" title="GitHub 项目主页" aria-label="GitHub 项目主页"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.25 3.34.95.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.81 1.18 1.84 1.18 3.1 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .3.21.66.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></a> </div>
+</head> <body> <div class="app-shell"> <header class="app-header"> <div class="header-left"> <span class="app-title">MagicKnightBot</span> <a id="app-version" class="app-version mono" href="https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest" target="_blank" rel="noopener noreferrer" title="当前版本">v0.0.10</a> <a id="github-link" class="github-link" href="https://github.com/MangoGreenTeaz/MagicKnightBot" target="_blank" rel="noopener noreferrer" title="GitHub 项目主页" aria-label="GitHub 项目主页"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.25 3.34.95.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.81 1.18 1.84 1.18 3.1 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .3.21.66.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></a> </div>
 <div class="header-right"> <div id="stamp-pill" class="stamp-pill hidden" title="点击调整印章控领阈值"> <div id="stamp-pill-main" class="stamp-pill-main">
 <img id="header-stamp-icon" class="stamp-ico-sm" alt="" /> <span class="stamp-label">印章</span> <span id="stamp-count" class="stamp-count mono">--</span> <span id="stamp-limit-cap" class="stamp-limit-cap mono hidden"></span>
 <span id="stamp-warn-badge" class="stamp-warn-badge hidden">已满额·暂停领</span> </div> <span class="stamp-divider"></span> <button id="btn-refresh-stamp" class="stamp-refresh-btn" title="刷新印章余额">
@@ -21,14 +21,38 @@
 <input id="custom-rounds-input" class="input-ctrl input-num-sm mono" type="number" min="1" value="1" /> <span class="unit-label">局</span> </div> </div> </div>
 <div id="strategy-pills" class="strategy-pills" title="点击打开「战斗与策略」设置"></div> </div> <div class="console-divider"></div> <div class="console-right"> <div class="console-status-row">
 <div class="status-left-group"> <div id="run-status-badge" class="status-badge badge-idle"> <span class="pulse-dot"></span> <span id="run-status-text">未运行</span> </div>
+<span id="pending-task-badge" class="pending-task-badge hidden">待执行：全明星</span>
 <button type="button" id="schedule-badge" class="schedule-badge hidden" title="点击打开「运行与系统」设置">
 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
 <span id="schedule-badge-text" class="mono">定时值守 · 下次 00:05</span> </button> </div> <div class="elapsed-wrap">
 <span class="elapsed-label">已运行</span> <span id="elapsed-time" class="elapsed-value mono">00:00:00</span> </div> </div> <div id="console-actions" class="console-actions"> </div> </div> </div>
-<div id="rest-progress-track" class="rest-progress-track hidden"> <div id="rest-progress-fill" class="rest-progress-fill"></div> </div> </section> <section class="card rewards-card">
-<button id="btn-battle-history" class="btn-battle-pill" title="查看逐局战报与收益明细"> <span>今日对局</span> <span id="battle-count" class="battle-count mono">0</span> <span class="btn-battle-unit">场</span>
-<svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor"> <polygon points="1.5,1 6.5,4 1.5,7" /> </svg> </button> <div id="rewards-flow" class="rewards-flow">
-<span class="rewards-empty">今日暂无收益</span> </div> </section> <section class="card log-card"> <div class="log-toolbar"> <div id="hud-left" class="hud-left"> <span class="log-title">实时日志</span>
+<div id="rest-progress-track" class="rest-progress-track hidden"> <div id="rest-progress-fill" class="rest-progress-fill"></div> </div> </section> <section class="card rewards-card rewards-card-dual">
+  <div id="reward-row-mk" class="reward-row">
+    <div class="reward-row-left">
+      <span id="mk-state-dot" class="act-state-slot hidden"></span>
+      <button id="btn-battle-history" class="btn-battle-pill" title="查看逐局战报与收益明细"> <span>魔法骑士</span> <span id="battle-count" class="battle-count mono">0</span> <span class="btn-battle-unit">场</span>
+      <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor"> <polygon points="1.5,1 6.5,4 1.5,7" /> </svg> </button>
+    </div>
+    <div id="rewards-flow" class="rewards-flow">
+      <span class="rewards-empty">今日暂无收益</span>
+    </div>
+  </div>
+  <div class="reward-row-divider"></div>
+  <div id="reward-row-qmx" class="reward-row">
+    <div class="reward-row-left">
+      <span id="qmx-state-dot" class="act-state-slot hidden"></span>
+      <button type="button" id="btn-qmx-summary" class="btn-battle-pill btn-qmx-pill" title="点击打开「星荐红包」设置">
+        <span>全明星推荐</span>
+        <span id="qmx-progress-mini" class="mono">0/20</span>
+      </button>
+      <span id="qmx-quiet-tag" class="quiet-tag hidden">夜间休眠</span>
+      <span id="qmx-switch-mini" class="reward-meta-mini mono">切房 0/15</span>
+    </div>
+    <div id="qmx-rewards-flow" class="rewards-flow">
+      <span class="rewards-empty">今日暂无收益</span>
+    </div>
+  </div>
+</section> <section class="card log-card"> <div class="log-toolbar"> <div id="hud-left" class="hud-left"> <span class="log-title">实时日志</span>
 <span id="log-summary-sub" class="log-sub">共 0 条</span> </div> <div class="log-tools-right"> <label class="checkbox-label"> <input type="checkbox" id="chk-auto-scroll" checked />
 <span>自动滚动</span> </label> <button id="btn-copy-summary" class="btn btn-chip">复制</button> <button id="btn-detail-logs" class="btn btn-chip btn-chip-blue"> <span>详细日志</span>
 <svg width="7" height="7" viewBox="0 0 8 8" fill="currentColor"> <polygon points="1.5,1 6.5,4 1.5,7" /> </svg> </button> <button id="btn-clear-summary" class="btn btn-chip btn-chip-muted">清空</button>
@@ -39,14 +63,15 @@
 <button class="seg-tab active" data-tab="strategy"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="3" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="21"/><line x1="3" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="21" y2="12"/></svg><span>战斗与策略</span></button>
 <button class="seg-tab" data-tab="rhythm"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg><span>节奏与领奖</span></button>
 <button class="seg-tab" data-tab="sign"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>每日签到</span></button>
+<button class="seg-tab" data-tab="qmx"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5C9 3 12 8 12 8s3-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg><span>星荐红包</span></button>
 <button class="seg-tab" data-tab="notify"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span>推送通知</span></button>
 <button class="seg-tab" data-tab="system"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>运行与系统</span></button>
 <button class="seg-tab" data-tab="logs"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span>详细日志</span></button>
 <button class="seg-tab" data-tab="about"><svg class="tab-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg><span>关于</span></button>
 </div> </div>
 <div class="settings-body-card"> <div id="tab-pane-strategy" class="tab-pane active"> <div class="form-grid-2"> <div class="form-field"> <div class="form-label-row">
-<label class="form-label" for="set-rid">直播间号</label> <span class="help-tip" data-tip="留空默认 84452；填入纯数字房间号保存后记住，开局前自动核验。">?</span> </div>
-<input id="set-rid" class="input-ctrl mono" type="text" placeholder="默认 84452" /> </div> <div class="form-field"> <div class="form-label-row"> <label class="form-label">战斗模式</label>
+<label class="form-label" for="set-rid">直播间号</label> <span class="help-tip" data-tip="留空默认 84452；支持纯数字房间号、靓号或 douyu.com 链接，保存时自动解析为真实房间号。">?</span> </div>
+<input id="set-rid" class="input-ctrl mono" type="text" placeholder="数字 / 靓号" /> </div> <div class="form-field"> <div class="form-label-row"> <label class="form-label">战斗模式</label>
 <span class="help-tip" data-tip="• 限伤（推荐）：单次受伤 5%~10%，低于 20% 立即回满。&#10;• 无敌：全程免疫伤害。">?</span> </div> <div class="segmented-ctrl" id="set-combat-mode">
 <button type="button" class="seg-opt active" data-val="limit_dmg">限伤</button> <button type="button" class="seg-opt" data-val="god">无敌</button> </div> </div> <div class="form-field">
 <div class="form-label-row"> <label class="form-label" for="set-global-strategy">全局策略</label>
@@ -82,13 +107,21 @@
 <span class="help-tip" data-tip="无头模式运行，桌面与任务栏不显示浏览器窗口；扫码登录仍弹可见窗口，下次开局生效。">?</span> </label> <span class="pref-hint">隐藏浏览器</span> </div>
 <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-show-stamp" /> <span>顶栏显示印章</span> </label> <span class="pref-hint">每 10 分钟刷新</span> </div>
 <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-auto-schedule" /> <span>定时挂机</span>
-<span class="help-tip" data-tip="后台待机时每小时第 05 分（00:05~23:05）检查：优先查询服务端剩余免费体力，有体力则自动开局，无体力自动跳过（查不到时按本地场次兜底）。">?</span> </label> <span class="pref-hint">每小时 05 分检测体力</span> </div>
+<span class="help-tip" data-tip="后台待机时每小时第 05 分（00:05~23:05）检查：按当前勾选与执行顺序启动（无体力跳过魔法骑士）。">?</span> </label> <span class="pref-hint">每小时 05 分检测</span> </div>
+<div class="pref-row pref-row-select"> <span class="pref-select-label">挂机执行顺序 <span class="help-tip" data-tip="同时勾选两个活动时的串行顺序。若设为全明星优先且处于 00:30~10:00 静默时段，会自动先挂魔法骑士。">?</span></span>
+  <select id="set-run-priority" class="select-ctrl select-sm run-priority-select">
+    <option value="magic_knight">魔法骑士优先</option>
+    <option value="qmx">全明星推荐优先</option>
+  </select>
+</div>
 </div> <div class="section-heading section-heading-mt"> <span>账号与数据</span> </div> <div class="sys-info-list"> <div class="sys-info-row"> <span class="sys-info-key">当前账号</span>
 <span id="sys-account-val" class="sys-info-val">未登录</span> </div> <div class="sys-info-row"> <span class="sys-info-key">陪伴印章</span> <span id="sys-stamp-val" class="sys-info-val mono">--</span>
 </div> <div class="sys-info-row"> <span class="sys-info-key">数据目录</span> <div class="sys-dir-right"> <span id="sys-data-dir" class="sys-info-val sys-data-dir mono"></span>
 <button id="btn-open-dir" class="btn-inline-link"> <span>打开目录</span>
 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /> <polyline points="15 3 21 3 21 9" /> <line x1="10" y1="14" x2="21" y2="3" /> </svg> </button> </div> </div> </div> </div>
+<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /> <polyline points="15 3 21 3 21 9" /> <line x1="10" y1="14" x2="21" y2="3" /> </svg> </button> </div> </div> </div>
+<div class="sys-disclaimer-row"><button type="button" id="btn-open-welcome" class="btn-inline-link">关于与免责声明</button></div>
+</div>
 <div id="tab-pane-notify" class="tab-pane">
 <div class="pref-list"> <div class="pref-row"> <label class="checkbox-label"> <input type="checkbox" id="set-notify-enabled" /> <span>启用推送</span> <span class="help-tip" data-tip="• Server酱（微信）：支持 Markdown，免费版每日 5 条额度。&#10;• Qmsg酱（QQ）：每日 500 条，限流 1 条/3 秒，自动转纯文本。&#10;• PushPlus：支持中国移动新消息 ClawBot（cmcc）、微信 ClawBot（clawbot）与微信公众号（wechat）。">?</span> </label> </div> </div>
 <div id="notify-fields-wrap" class="notify-fields-wrap">
@@ -182,6 +215,49 @@
   <button type="button" id="btn-run-sign-now" class="btn btn-secondary"><span>立即签到</span></button>
 </div>
 </div>
+<div id="tab-pane-qmx" class="tab-pane">
+  <div class="section-heading"><span>星荐红包</span><span class="help-tip" data-tip="独立极轻量无头切房领取全民星推荐倒计时红包，与挂机严格串行执行，不抢 CPU。">?</span></div>
+  <div class="pref-list">
+    <div class="pref-row">
+      <label class="checkbox-label"><input type="checkbox" id="set-qmx-enabled" /><span>启用星荐红包</span></label>
+      <span id="qmx-status-hint" class="pref-hint">后台每 10 分钟检查一次</span>
+    </div>
+  </div>
+  <div id="qmx-opts-wrap" class="qmx-opts-wrap">
+    <div class="full-divider notify-divider"></div>
+    <div class="section-heading"><span>抢包规则</span></div>
+    <div class="form-grid-3">
+      <div class="form-field">
+        <div class="form-label-row"><label class="form-label" for="set-qmx-max-wait">等待上限（秒）</label><span class="help-tip" data-tip="仅筛选单包要求观看时长不超过该秒数的红包（范围 30~600）。">?</span></div>
+        <input id="set-qmx-max-wait" class="input-ctrl mono" type="number" min="30" max="600" step="10" />
+      </div>
+      <div class="form-field">
+        <div class="form-label-row"><label class="form-label" for="set-qmx-max-success">每日领取上限</label><span class="help-tip" data-tip="今日成功领取达到该次数后自动暂停（范围 1~100）。">?</span></div>
+        <input id="set-qmx-max-success" class="input-ctrl mono" type="number" min="1" max="100" step="1" />
+      </div>
+      <div class="form-field">
+        <div class="form-label-row"><label class="form-label" for="set-qmx-max-switches">每日切房上限</label><span class="help-tip" data-tip="今日累计切换直播间达到该次数后自动停止（范围 1~100）。">?</span></div>
+        <input id="set-qmx-max-switches" class="input-ctrl mono" type="number" min="1" max="100" step="1" />
+      </div>
+    </div>
+    <div class="pref-list qmx-pref-list">
+      <div class="pref-row">
+        <label class="checkbox-label"><input type="checkbox" id="set-qmx-prefer-big" /><span>优先大额金币包</span></label>
+        <span class="pref-hint">按金币权重随机选前 3 房间</span>
+      </div>
+      <div class="pref-row">
+        <label class="checkbox-label"><input type="checkbox" id="set-qmx-quiet" /><span>夜间静默休眠</span></label>
+        <span class="pref-hint">00:30~10:00 暂停切房</span>
+      </div>
+    </div>
+  </div>
+  <div class="full-divider notify-divider"></div>
+  <div class="section-heading"><span>今日统计</span></div>
+  <div class="sys-info-list">
+    <div class="sys-info-row"><span class="sys-info-key">已领取 / 切房</span><span id="qmx-stat-progress" class="sys-info-val mono">0/20 次 · 0/15 房</span></div>
+    <div class="sys-info-row"><span class="sys-info-key">累计收益</span><span id="qmx-stats-hint" class="sys-info-val mono">金币 0 · 星光棒 0</span></div>
+  </div>
+</div>
 <div id="tab-pane-logs" class="tab-pane tab-pane-logs"> <div class="detail-log-toolbar"> <span id="detail-log-count" class="detail-log-count mono">共 0 / 1000 条</span>
 <div class="detail-log-filters"> <select id="detail-level-filter" class="select-ctrl select-sm"> <option value="all">全部级别</option> <option value="pick">选卡决策</option> <option value="dim">局内采样</option>
 <option value="err">警告与异常</option> </select> <div class="search-box-wrap"> <input id="detail-search-input" class="input-ctrl input-search" type="text" placeholder="搜索日志..." />
@@ -189,8 +265,14 @@
 <line x1="18" y1="6" x2="6" y2="18" /> <line x1="6" y1="6" x2="18" y2="18" /> </svg> </button> </div> </div> </div> <div id="detail-terminal" class="terminal detail-terminal"></div> </div>
 <div id="tab-pane-about" class="tab-pane">
   <div class="about-hero">
-    <span class="about-name">MagicKnightBot</span>
-    <span id="about-version" class="app-version mono">v0.0.9</span>
+    <div class="about-hero-left">
+      <span class="about-name">MagicKnightBot</span>
+      <a id="about-version" class="app-version mono" href="https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest" target="_blank" rel="noopener noreferrer">v0.0.10</a>
+    </div>
+    <div class="about-update-actions">
+      <span id="about-update-status" class="pref-hint">每 30 分钟自动检测</span>
+      <button type="button" id="btn-check-update" class="btn btn-chip">检查新版本</button>
+    </div>
   </div>
   <div class="sys-info-list">
     <div class="sys-info-row">
@@ -296,6 +378,40 @@
     </div>
     <div class="modal-footer hist-footer">
       <button id="btn-shot-close" class="btn btn-secondary btn-hist-close">关闭</button>
+    </div>
+  </div>
+</div>
+<div id="welcome-backdrop" class="modal-backdrop hidden">
+  <div class="modal modal-welcome" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <div class="welcome-title-wrap">
+        <span class="modal-title">欢迎使用 MagicKnightBot</span>
+        <span id="welcome-version" class="app-version mono">v0.0.10</span>
+      </div>
+      <button type="button" id="btn-welcome-x" class="modal-close-btn hidden" title="关闭">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="welcome-body">
+      <div class="welcome-item">
+        <span class="welcome-item-title">免费开源</span>
+        <span class="welcome-item-desc">本软件完全免费开源，严禁倒卖或用于商业用途；如为付费购买请立即申请退款。</span>
+      </div>
+      <div class="welcome-item">
+        <span class="welcome-item-title">免责声明</span>
+        <span class="welcome-item-desc">仅供个人学习与技术交流，自动化操作存在违反平台规则的风险，请自行评估并承担后果；登录态与配置仅保存在本机。</span>
+      </div>
+      <div class="welcome-item welcome-item-star">
+        <span class="welcome-item-title">支持项目</span>
+        <span class="welcome-item-desc">如果觉得好用，欢迎到 GitHub 点个 Star 支持一下 ⭐</span>
+      </div>
+    </div>
+    <div class="modal-footer welcome-footer">
+      <button type="button" id="btn-welcome-star" class="btn btn-secondary">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+        <span>去 GitHub 点 Star</span>
+      </button>
+      <button type="button" id="btn-welcome-ack" class="btn btn-primary">我已知晓</button>
     </div>
   </div>
 </div>

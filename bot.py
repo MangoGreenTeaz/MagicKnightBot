@@ -104,23 +104,140 @@ from storage import (  # noqa: F401
     get_saved_sign_last_date, save_sign_last_date,
     get_saved_watchpoints_last_date, save_watchpoints_last_date,
     get_saved_sign_last_summary, save_sign_last_summary,
+    DEFAULT_QMX_ENABLED, DEFAULT_QMX_OPTS,
+    DEFAULT_RUN_MAGIC_KNIGHT, DEFAULT_RUN_QMX, DEFAULT_RUN_PRIORITY,
+    get_saved_qmx_enabled, save_qmx_enabled,
+    get_saved_run_magic_knight, save_run_magic_knight,
+    get_saved_run_qmx, save_run_qmx,
+    get_saved_run_priority, save_run_priority,
+    get_saved_last_seen_version, save_last_seen_version,
+    get_saved_qmx_opts, save_qmx_opts,
+    get_saved_qmx_state, save_qmx_state,
     get_saved_star_follow_pending, save_star_follow_pending,
     DEFAULT_SIGN_ENABLED, DEFAULT_SIGN_OPTS, DEFAULT_SIGN_STAR_ALLOW_FOLLOW,
     APP_VERSION, cleanup_old_logs,
 )
 
 
+def extract_room_token(raw):
+    """从纯数字、靓号或斗鱼房间 URL 中提取房间标识。
+
+    返回 (token: str, err: str|None)。空输入返回 ("", None)。
+    """
+    import urllib.parse
+
+    s = str(raw or "").strip()
+    if not s:
+        return "", None
+    if re.match(r"^(?:https?://)?(?:www\.|m\.)?douyu\.com/", s, re.I):
+        url = s if re.match(r"^https?://", s, re.I) else ("https://" + s)
+        parsed = urllib.parse.urlparse(url)
+        parts = [p for p in (parsed.path or "").split("/") if p]
+        if not parts:
+            return "", "斗鱼链接中未包含房间号或靓号"
+        if len(parts) > 1 or parts[0].lower() in ("topic", "pages", "directory", "search", "cate", "g"):
+            return "", "该链接不是直播间地址，请输入数字房间号、靓号或直播间链接"
+        s = parts[0].strip()
+    if not re.match(r"^[A-Za-z0-9_-]{1,64}$", s):
+        return "", "房间号格式无效，请输入数字房间号、靓号或 douyu.com 链接"
+    return s, None
+
+
+def resolve_room_id(raw, timeout=8):
+    """将纯数字、靓号或斗鱼链接解析为真实数字房间号。
+
+    返回 (rid_str: str|None, err: str|None)。
+    """
+    import urllib.request
+    import urllib.error
+    import urllib.parse
+
+    token, err = extract_room_token(raw)
+    if err:
+        return None, err
+    if not token:
+        return None, "房间号不能为空"
+    if token.isdigit():
+        if int(token) <= 0:
+            return None, "房间号必须大于 0"
+        return str(int(token)), None
+
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+            return None
+
+    def _rid_from_url(u):
+        p = urllib.parse.urlparse(str(u or ""))
+        segs = [x for x in (p.path or "").split("/") if x]
+        if segs and segs[0].isdigit() and int(segs[0]) > 0:
+            return str(int(segs[0]))
+        return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    target = "https://www.douyu.com/%s" % urllib.parse.quote(token, safe="")
+    log("[网络请求] HEAD %s (timeout=%ss)" % (target, timeout))
+    try:
+        req = urllib.request.Request(target, headers=headers, method="HEAD")
+        with opener.open(req, timeout=timeout) as resp:
+            loc = resp.headers.get("Location") or ""
+            rid = _rid_from_url(loc or resp.geturl())
+            if rid:
+                return rid, None
+    except urllib.error.HTTPError as e:
+        loc = e.headers.get("Location") if e.headers else ""
+        rid = _rid_from_url(loc)
+        if rid:
+            log("[靓号解析] %s -> %s (HTTP %s)" % (token, rid, e.code))
+            return rid, None
+        if e.code == 404:
+            return None, "靓号直播间不存在（%s）" % token
+    except Exception as e:
+        log("[靓号解析] HEAD 异常 %s -> %s" % (token, e))
+
+    # 兜底 1：GET 跟重定向取最终 URL
+    try:
+        req = urllib.request.Request(target, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            rid = _rid_from_url(resp.geturl())
+            if rid:
+                log("[靓号解析] %s -> %s (GET redirect)" % (token, rid))
+                return rid, None
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None, "靓号直播间不存在（%s）" % token
+    except Exception as e:
+        log("[靓号解析] GET 异常 %s -> %s" % (token, e))
+
+    # 兜底 2：m.douyu.com HTML 中提取 "rid":"<num>"
+    try:
+        m_url = "https://m.douyu.com/%s" % urllib.parse.quote(token, safe="")
+        req = urllib.request.Request(m_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", "ignore")
+        m = re.search(r'"rid"\s*:\s*"?(\d{2,12})"?', body)
+        if m and int(m.group(1)) > 0:
+            rid = str(int(m.group(1)))
+            log("[靓号解析] %s -> %s (m.douyu)" % (token, rid))
+            return rid, None
+    except Exception as e:
+        log("[靓号解析] H5 兜底异常 %s -> %s" % (token, e))
+
+    return None, "未能解析靓号直播间（%s），请检查是否输入正确" % token
+
+
 def verify_room(rid, timeout=8):
-    """调用斗鱼公开接口核验直播间是否存在且状态正常。
+    """调用斗鱼公开接口核验直播间是否存在且状态正常（支持纯数字、靓号或 douyu.com 链接）。
 
     返回 (ok: bool, detail: str)：通过时 detail 为房间标题（可能为空），失败时为错误原因。
     """
     import urllib.request
     import urllib.error
 
-    s = str(rid or "").strip()
-    if not s or not s.isdigit() or int(s) <= 0:
-        return False, "房间号格式无效，请输入纯数字房间号"
+    s, r_err = resolve_room_id(rid, timeout=timeout)
+    if r_err or not s:
+        return False, r_err or "房间号格式无效，请输入纯数字房间号或靓号"
     url = "https://open.douyucdn.cn/api/RoomApi/room/%s" % s
     req = urllib.request.Request(
         url,
@@ -507,8 +624,10 @@ class MagicKnightBot(StrategyMixin):
                  auto_claim_daily=True, auto_claim_ach=True,
                  auto_claim_week_ach=None, auto_claim_perm_ach=None, round_mode=None,
                  stamp_limit_enabled=DEFAULT_STAMP_LIMIT_ENABLED,
-                 stamp_limit_threshold=DEFAULT_STAMP_LIMIT_THRESHOLD):
+                 stamp_limit_threshold=DEFAULT_STAMP_LIMIT_THRESHOLD,
+                 on_notify_hook=None):
         self.rid = int(rid)
+        self.on_notify_hook = on_notify_hook
         self.panel_url = ("https://www.douyu.com/pages/vibe-lab-act202608-game/home"
                           "?rid=%d&isAnchorSide=0" % self.rid)
         if round_mode in ("unlimited_free", "custom"):
@@ -2585,6 +2704,8 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
                     lines.append(f"原因：{reason}")
             desp = "\n".join(lines)
             opts = {"short": short[:60]} if short else None
+            if callable(self.on_notify_hook) and self.on_notify_hook(title, desp, event, short):
+                return
             _send_wechat(title, desp, options=opts, log_fn=log, event=event)
             return
 
@@ -2618,6 +2739,8 @@ method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/x
             error_text=error_text,
         )
         opts = {"short": short[:60]} if short else None
+        if callable(self.on_notify_hook) and self.on_notify_hook(title, desp, event, short):
+            return
         _send_wechat(title, desp, options=opts, log_fn=log, event=event)
 
     def run(self):

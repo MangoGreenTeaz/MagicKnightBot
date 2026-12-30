@@ -2063,6 +2063,123 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         fake_ctx._proc = None
         self.assertIsNone(fake_ctx.wait_for_event("close", timeout=100))
 
+    def test_prop_qmx_redbag_selection_risk_and_stats(self):
+        """全明星红包模块属性测试：短倒计时筛选、25 分钟避重、大额排序、夜间休眠、指数熔断、奖励解析与默认关闭"""
+        import datetime, json, qmx_redbag, storage
+
+        self.assertFalse(storage.DEFAULT_QMX_ENABLED)
+        self.assertTrue(qmx_redbag.in_quiet_hours(datetime.datetime(2026, 12, 26, 2, 0)))
+        self.assertFalse(qmx_redbag.in_quiet_hours(datetime.datetime(2026, 12, 26, 12, 0)))
+
+        # 只保留 status=0 且 waitSec<=180 的红包，且只计 ptype=9 为金币
+        bags = [
+            {"id": 1, "code": "a", "status": 3, "waitSec": 30, "prizeList": [{"ptype": 9, "num": 9999}]},
+            {"id": 2, "code": "b", "status": 0, "waitSec": 300, "prizeList": [{"ptype": 9, "num": 9999}]},
+            {"id": 3, "code": "c", "status": 0, "waitSec": 90, "prizeList": [{"ptype": 9, "num": 5000}, {"ptype": 2, "num": 20}]},
+        ]
+        offers = qmx_redbag.eligible_offers_for_room(bags, max_wait_sec=180)
+        self.assertEqual(len(offers), 1)
+        self.assertEqual((offers[0]["id"], offers[0]["coins"], offers[0]["other"]), ("3", 5000, 20))
+
+        # 奖励解析兼容 data 为 JSON 字符串
+        raw = {"error": 0, "data": json.dumps({"prizeList": [{"prizeType": 9, "num": 16}, {"prizeType": 2, "num": 5}]})}
+        self.assertEqual(qmx_redbag.parse_snatch_reward(raw), (True, 16, 5, ""))
+        # 网关非数字错误码（如 403 Forbidden）不得抛 ValueError
+        ok_f, c_f, s_f, msg_f = qmx_redbag.parse_snatch_reward({"status": 403, "error": "Forbidden", "message": "Access denied"})
+        self.assertFalse(ok_f)
+        self.assertEqual((c_f, s_f), (0, 0))
+        self.assertIn("Access denied", msg_f)
+        self.assertEqual(qmx_redbag.classify_snatch_error("今日已达上限"), "limit")
+        self.assertEqual(qmx_redbag.classify_snatch_error("操作频繁请稍后"), "risk")
+        self.assertEqual(qmx_redbag.classify_snatch_error("稍等会儿才能抢哟"), "wait")
+
+        # 指数熔断：10m -> 30m -> 2h -> 6h
+        st = qmx_redbag.normalize_state({}, today_str="2026-12-26")
+        self.assertEqual(qmx_redbag.apply_risk_cooldown(st, now_ts=1000.0), 600)
+        self.assertEqual(qmx_redbag.apply_risk_cooldown(st, now_ts=1000.0), 1800)
+        self.assertEqual(qmx_redbag.apply_risk_cooldown(st, now_ts=1000.0), 7200)
+        self.assertEqual(qmx_redbag.apply_risk_cooldown(st, now_ts=1000.0), 21600)
+
+        # 25 分钟内去过的房间自动跳过
+        class _MockQmxSess:
+            def get_json(self, url, **kw):
+                if "square/list" in url:
+                    return {"error": 0, "data": {"redBagList": [{"rid": "111"}, {"rid": "222"}]}}
+                if "rid=222" in url:
+                    return {"error": 0, "data": {"redBagList": [{"id": 9, "code": "x", "status": 0, "waitSec": 90, "prizeList": [{"ptype": 9, "num": 1000}]}]}}
+                return {"error": 0, "data": {"redBagList": []}}
+        cands = qmx_redbag.discover_room_candidates(_MockQmxSess(), recent_rooms={"111": 9900.0}, now_ts=10000.0)
+        self.assertEqual([c["rid"] for c in cands], ["222"])
+
+    def test_prop_room_token_and_vanity_resolution(self):
+        """靓号直播间解析属性测试：支持纯数字、靓号与多种 douyu.com URL 形式"""
+        import bot as botmod
+        self.assertEqual(botmod.extract_room_token("84452"), ("84452", None))
+        self.assertEqual(botmod.extract_room_token("bin48"), ("bin48", None))
+        self.assertEqual(botmod.extract_room_token("douyu.com/bin48"), ("bin48", None))
+        self.assertEqual(botmod.extract_room_token("https://www.douyu.com/bin48?dyshid=123#top"), ("bin48", None))
+        self.assertEqual(botmod.extract_room_token("https://m.douyu.com/11981457/"), ("11981457", None))
+        self.assertEqual(botmod.extract_room_token(""), ("", None))
+        tok, err = botmod.extract_room_token("bad room!!")
+        self.assertEqual(tok, "")
+        self.assertTrue(bool(err))
+        tok_t, err_t = botmod.extract_room_token("https://www.douyu.com/topic/abc")
+        self.assertEqual(tok_t, "")
+        self.assertTrue(bool(err_t))
+        # 纯数字直通（不发网络请求）
+        self.assertEqual(botmod.resolve_room_id("0084452"), ("84452", None))
+        rid_none, err_zero = botmod.resolve_room_id("0")
+        self.assertIsNone(rid_none)
+        self.assertTrue(bool(err_zero))
+
+    def test_prop_version_compare_and_update_check(self):
+        """版本号比较属性测试：按数值元组比较而非字典序"""
+        import desktop_app
+        self.assertTrue(desktop_app._is_newer_version("v0.0.10", "v0.0.9"))
+        self.assertTrue(desktop_app._is_newer_version("v0.1.0", "v0.0.99"))
+        self.assertTrue(desktop_app._is_newer_version("1.0.0", "v0.9.9"))
+        self.assertFalse(desktop_app._is_newer_version("v0.0.9", "v0.0.9"))
+        self.assertFalse(desktop_app._is_newer_version("v0.0.8", "v0.0.9"))
+        self.assertFalse(desktop_app._is_newer_version("0.0.9", "v0.0.9"))
+        self.assertFalse(desktop_app._is_newer_version("", "v0.0.9"))
+        self.assertTrue(desktop_app._is_newer_version("v0.0.10", "v0.0.10-rc1"))
+        self.assertTrue(desktop_app._is_newer_version("v1.0.0.0.2", "v1.0.0.0.1"))
+        self.assertEqual(desktop_app._parse_version_tuple("release-1.2.3"), (1, 2, 3))
+        self.assertEqual(desktop_app.UPDATE_CHECK_INTERVAL_SEC, 30 * 60)
+
+    def test_prop_dual_activity_serial_order_and_quiet_hours(self):
+        """双活动串行调度与 00:30~10:00 静默时段属性测试"""
+        import datetime, desktop_app, qmx_redbag
+        # 静默时段边界：00:30~10:00
+        self.assertFalse(qmx_redbag.in_quiet_hours(datetime.datetime(2026, 12, 30, 0, 29)))
+        self.assertTrue(qmx_redbag.in_quiet_hours(datetime.datetime(2026, 12, 30, 0, 30)))
+        self.assertTrue(qmx_redbag.in_quiet_hours(datetime.datetime(2026, 12, 30, 8, 30)))
+        self.assertTrue(qmx_redbag.in_quiet_hours(datetime.datetime(2026, 12, 30, 9, 59)))
+        self.assertTrue(qmx_redbag.in_quiet_hours(datetime.datetime(2026, 12, 30, 9, 59, 59, 500000)))
+        self.assertEqual(qmx_redbag.seconds_until_quiet_end(datetime.datetime(2026, 12, 30, 9, 59, 59, 500000)), 1)
+        self.assertFalse(qmx_redbag.in_quiet_hours(datetime.datetime(2026, 12, 30, 10, 0)))
+        # seconds_until_quiet_end
+        self.assertEqual(qmx_redbag.seconds_until_quiet_end(datetime.datetime(2026, 12, 30, 9, 0)), 3600)
+        self.assertEqual(qmx_redbag.seconds_until_quiet_end(datetime.datetime(2026, 12, 30, 12, 0)), 0)
+        # 串行顺序与静默回退
+        self.assertEqual(desktop_app.decide_serial_order(True, True, "magic_knight", qmx_quiet=False), ["magic_knight", "qmx"])
+        self.assertEqual(desktop_app.decide_serial_order(True, True, "qmx", qmx_quiet=False), ["qmx", "magic_knight"])
+        self.assertEqual(desktop_app.decide_serial_order(True, True, "qmx", qmx_quiet=True), ["magic_knight", "qmx"])
+        self.assertEqual(desktop_app.decide_serial_order(True, True, "magic_knight", mk_done=True), ["qmx"])
+        self.assertEqual(desktop_app.decide_serial_order(True, True, "magic_knight", qmx_done=True), ["magic_knight"])
+        self.assertEqual(desktop_app.decide_serial_order(False, False, "magic_knight"), [])
+        self.assertIn("静默时段", desktop_app.QMX_QUIET_PUSH_NOTE)
+
+    def test_prop_welcome_modal_trigger(self):
+        """欢迎与免责声明弹窗触发属性测试：仅 frozen 首次/升级或 force_env=True 弹出，web_mode 永不弹"""
+        import desktop_app
+        self.assertFalse(desktop_app.should_show_welcome(False, "", "v0.0.9", force_env=False, web_mode=False))
+        self.assertTrue(desktop_app.should_show_welcome(False, "v0.0.9", "v0.0.9", force_env=True, web_mode=False))
+        self.assertTrue(desktop_app.should_show_welcome(True, "", "v0.0.9", force_env=False, web_mode=False))
+        self.assertTrue(desktop_app.should_show_welcome(True, "v0.0.8", "v0.0.9", force_env=False, web_mode=False))
+        self.assertFalse(desktop_app.should_show_welcome(True, "v0.0.9", "v0.0.9", force_env=False, web_mode=False))
+        self.assertFalse(desktop_app.should_show_welcome(True, "", "v0.0.9", force_env=True, web_mode=True))
+
 
 if __name__ == "__main__":
     unittest.main()

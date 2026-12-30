@@ -139,19 +139,47 @@ if (state.stamp.refreshing) { $("stamp-count").textContent = "…";
 $("btn-refresh-stamp").classList.add("spinning"); } else { $("stamp-count").textContent = hasCnt ? fmtNumComma(state.stamp.count) : "--"; $("btn-refresh-stamp").classList.remove("spinning"); } const acc = state.account; $("account-name").textContent = acc.logged_in ? (acc.nickname || "已登录") : "未登录";
 $("account-online-dot").classList.toggle("hidden", !acc.logged_in); $("menu-logout").classList.toggle("hidden", !acc.logged_in); if (acc.logged_in && acc.avatar_uri) { $("account-avatar").src = acc.avatar_uri;
 $("account-avatar").classList.remove("hidden"); $("account-avatar-fallback").classList.add("hidden"); } else { $("account-avatar").classList.add("hidden"); $("account-avatar-fallback").classList.remove("hidden");
-$("account-avatar-fallback").textContent = acc.logged_in ? (acc.nickname || "U")[0] : "?"; } } function renderConsole() { const cfg = state.config; const run = state.run;
-const active = run.status === "running" || run.status === "resting"; const roundSelect = $("round-mode-select"); const customInput = $("custom-rounds-input"); roundSelect.value = cfg.round_mode || "unlimited_free";
+$("account-avatar-fallback").textContent = acc.logged_in ? (acc.nickname || "U")[0] : "?"; } } const CHECK_SVG = '<svg class="act-check-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+function _setActStateSlot(el, mode) {
+  if (!el) return;
+  if (mode === "running") {
+    el.classList.remove("hidden");
+    el.innerHTML = '<span class="act-dot-run"></span>';
+  } else if (mode === "done") {
+    el.classList.remove("hidden");
+    el.innerHTML = CHECK_SVG;
+  } else {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+  }
+}
+function renderConsole() { const cfg = state.config; const run = state.run;
+const activeTask = run.activeTask || "";
+const isWaiting = activeTask === "qmx_waiting";
+const isQmx = activeTask === "qmx";
+const isMk = activeTask === "magic_knight" || (!activeTask && (run.status === "running" || run.status === "resting"));
+const active = isMk || isQmx || isWaiting;
+const roundSelect = $("round-mode-select"); const customInput = $("custom-rounds-input"); roundSelect.value = cfg.round_mode || "unlimited_free";
 roundSelect.disabled = active; customInput.value = cfg.custom_rounds || 1; customInput.disabled = active; $("custom-rounds-wrap").classList.toggle("hidden", roundSelect.value !== "custom"); syncCustomSelect(roundSelect);
 const pillsEl = $("strategy-pills"); const modeLabel = MODE_LABELS[cfg.combat_mode] || "限伤"; let stratLabel = GLOBAL_LABELS[cfg.global_strategy] || "默认"; if (cfg.global_strategy === "custom") {
 const sk = SKILL_LABELS[cfg.skill_strategy] || "默认"; const hr = HERO_LABELS[cfg.hero_strategy] || "不切换"; stratLabel = `${sk} · ${hr}`; } const ridVal = cfg.rid ? String(cfg.rid) : "84452"; pillsEl.innerHTML = "";
 [modeLabel, stratLabel, `房间 ${ridVal}`].forEach((txt, idx) => { const sp = document.createElement("span"); sp.className = idx === 2 ? "strategy-pill mono" : "strategy-pill"; sp.textContent = txt;
-sp.onclick = () => openSettings("strategy"); pillsEl.appendChild(sp); }); const badge = $("run-status-badge"); badge.className = "status-badge"; if (run.status === "running") { badge.classList.add("badge-running");
-$("run-status-text").textContent = run.statusText || (run.roundIdx > 0 ? `运行中 · 第 ${run.roundIdx} 局` : "运行中"); } else if (run.status === "resting") { badge.classList.add("badge-resting");
-$("run-status-text").textContent = run.statusText || "休息中"; } else if (run.status === "error") { badge.classList.add("badge-error"); $("run-status-text").textContent = run.statusText || "核验失败"; } else {
-badge.classList.add("badge-idle"); $("run-status-text").textContent = "未运行"; }
+sp.onclick = () => openSettings("strategy"); pillsEl.appendChild(sp); }); const badge = $("run-status-badge"); badge.className = "status-badge";
+if (isWaiting) { badge.classList.add("badge-resting"); $("run-status-text").textContent = run.statusText || "夜间休眠 · 预计 10:00 启动全明星"; }
+else if (isQmx) { badge.classList.add("badge-running"); $("run-status-text").textContent = run.statusText || "全明星推荐运行中"; }
+else if (run.status === "running") { badge.classList.add("badge-running"); $("run-status-text").textContent = run.statusText || (run.roundIdx > 0 ? `运行中 · 第 ${run.roundIdx} 局` : "运行中"); }
+else if (run.status === "resting") { badge.classList.add("badge-resting"); $("run-status-text").textContent = run.statusText || "休息中"; }
+else if (run.status === "error") { badge.classList.add("badge-error"); $("run-status-text").textContent = run.statusText || "核验失败"; }
+else { badge.classList.add("badge-idle"); $("run-status-text").textContent = "未运行"; }
+const pendEl = $("pending-task-badge");
+if (pendEl) {
+  const showPend = isMk && run.pendingTask === "qmx";
+  pendEl.classList.toggle("hidden", !showPend);
+  if (showPend) pendEl.textContent = "待执行：全明星";
+}
 const schBadge = $("schedule-badge");
 if (schBadge) {
-  const showSch = run.status === "idle" && Boolean(cfg.auto_schedule_enabled);
+  const showSch = !active && Boolean(cfg.auto_schedule_enabled);
   schBadge.classList.toggle("hidden", !showSch);
   if (showSch) {
     $("schedule-badge-text").textContent = state.scheduleDoneToday
@@ -160,25 +188,119 @@ if (schBadge) {
   }
 }
 $("elapsed-time").textContent = fmtElapsed(run.elapsedSec); const track = $("rest-progress-track"); const fill = $("rest-progress-fill");
-if (run.status === "resting") { track.classList.remove("hidden"); const pct = Math.max(0, Math.min(100, (run.restRatio || 0) * 100)); fill.style.width = `${pct.toFixed(1)}%`; } else { track.classList.add("hidden");
-fill.style.width = "0%"; } const actionsEl = $("console-actions"); actionsEl.innerHTML = ""; if (run.status === "resting") { const btnSkip = document.createElement("button");
-btnSkip.className = "btn btn-secondary flex-1"; btnSkip.textContent = "跳过休息（立即开局）"; btnSkip.onclick = async () => { btnSkip.disabled = true; await api()?.skip_rest(); }; const btnStop = document.createElement("button");
-btnStop.className = "btn btn-danger flex-1"; btnStop.textContent = "强制停止"; btnStop.onclick = async () => { btnStop.disabled = true; await api()?.force_stop(); }; actionsEl.append(btnSkip, btnStop);
-} else if (run.status === "running") { const btnAfter = document.createElement("button"); btnAfter.className = "btn btn-secondary flex-1"; btnAfter.textContent = run.stopAfterRequested ? "等待本局结束..." : "本局后停";
-btnAfter.disabled = Boolean(run.stopAfterRequested); btnAfter.onclick = async () => { state.run.stopAfterRequested = true; renderConsole(); await api()?.stop_after_match(); };
-const btnStop = document.createElement("button"); btnStop.className = "btn btn-danger flex-1"; btnStop.textContent = "强制停止"; btnStop.onclick = async () => { btnStop.disabled = true; await api()?.force_stop(); };
-actionsEl.append(btnAfter, btnStop); } else { const btnStart = document.createElement("button"); btnStart.className = "btn btn-primary flex-1"; btnStart.textContent = "开始挂机"; btnStart.onclick = handleStartBot;
-const btnAfterDis = document.createElement("button"); btnAfterDis.className = "btn btn-disabled w-96"; btnAfterDis.disabled = true; btnAfterDis.textContent = "本局后停"; const btnStopDis = document.createElement("button");
-btnStopDis.className = "btn btn-disabled w-96"; btnStopDis.disabled = true; btnStopDis.textContent = "强制停止"; actionsEl.append(btnStart, btnAfterDis, btnStopDis); } } function renderRewards() {
+if (run.status === "resting" || isWaiting) { track.classList.remove("hidden"); const pct = Math.max(0, Math.min(100, (run.restRatio || 0) * 100)); fill.style.width = `${pct.toFixed(1)}%`; } else { track.classList.add("hidden");
+fill.style.width = "0%"; } const actionsEl = $("console-actions"); actionsEl.innerHTML = "";
+if (isQmx || isWaiting) {
+  const btnStopQmx = document.createElement("button");
+  btnStopQmx.className = "btn btn-danger flex-1";
+  btnStopQmx.textContent = "停止";
+  btnStopQmx.onclick = async () => { btnStopQmx.disabled = true; await api()?.stop_qmx(); };
+  actionsEl.append(btnStopQmx);
+} else if (isMk && run.status === "resting") {
+  const btnSkip = document.createElement("button"); btnSkip.className = "btn btn-secondary flex-1"; btnSkip.textContent = "跳过休息（立即开局）"; btnSkip.onclick = async () => { btnSkip.disabled = true; await api()?.skip_rest(); };
+  const btnStop = document.createElement("button"); btnStop.className = "btn btn-danger flex-1"; btnStop.textContent = "强制停止"; btnStop.onclick = async () => { btnStop.disabled = true; await api()?.force_stop(); };
+  actionsEl.append(btnSkip, btnStop);
+} else if (isMk) {
+  const btnAfter = document.createElement("button"); btnAfter.className = "btn btn-secondary flex-1"; btnAfter.textContent = run.stopAfterRequested ? "等待本局结束..." : "本局后停";
+  btnAfter.disabled = Boolean(run.stopAfterRequested); btnAfter.onclick = async () => { state.run.stopAfterRequested = true; renderConsole(); await api()?.stop_after_match(); };
+  const btnStop = document.createElement("button"); btnStop.className = "btn btn-danger flex-1"; btnStop.textContent = "强制停止"; btnStop.onclick = async () => { btnStop.disabled = true; await api()?.force_stop(); };
+  actionsEl.append(btnAfter, btnStop);
+} else {
+  const runMk = cfg.run_magic_knight !== false;
+  const runQmx = Boolean(cfg.run_qmx);
+  const noneSelected = !runMk && !runQmx;
+  const chkWrap = document.createElement("div"); chkWrap.className = "run-checks-inline";
+  const lblMk = document.createElement("label"); lblMk.className = "checkbox-label";
+  const inpMk = document.createElement("input"); inpMk.type = "checkbox"; inpMk.id = "chk-run-mk"; inpMk.checked = runMk;
+  lblMk.append(inpMk, Object.assign(document.createElement("span"), { textContent: "魔法骑士" }));
+  const lblQmx = document.createElement("label"); lblQmx.className = "checkbox-label";
+  const inpQmx = document.createElement("input"); inpQmx.type = "checkbox"; inpQmx.id = "chk-run-qmx"; inpQmx.checked = runQmx;
+  lblQmx.append(inpQmx, Object.assign(document.createElement("span"), { textContent: "全明星推荐" }));
+  const _onToggle = async () => {
+    state.config.run_magic_knight = inpMk.checked;
+    state.config.run_qmx = inpQmx.checked;
+    renderConsole();
+    renderRewards();
+    await api()?.save_run_selection(inpMk.checked, inpQmx.checked);
+  };
+  inpMk.onchange = _onToggle;
+  inpQmx.onchange = _onToggle;
+  chkWrap.append(lblMk, lblQmx);
+  const btnStart = document.createElement("button");
+  btnStart.className = noneSelected ? "btn btn-disabled flex-1" : "btn btn-primary flex-1";
+  btnStart.disabled = noneSelected;
+  btnStart.textContent = "开始挂机";
+  if (noneSelected) btnStart.title = "请至少选择一项活动";
+  btnStart.onclick = handleStartBot;
+  actionsEl.append(chkWrap, btnStart);
+} } function renderRewards() {
+const cfg = state.config || {};
+const run = state.run || {};
+const activeTask = run.activeTask || "";
+const isMkRun = activeTask === "magic_knight" || (!activeTask && (run.status === "running" || run.status === "resting"));
+const isQmxRun = activeTask === "qmx";
+const isQmxWait = activeTask === "qmx_waiting";
+const mkChecked = cfg.run_magic_knight !== false;
+const qmxChecked = Boolean(cfg.run_qmx);
+const rowMk = $("reward-row-mk"); if (rowMk) rowMk.classList.toggle("dimmed", !mkChecked && !isMkRun);
+const rowQmx = $("reward-row-qmx"); if (rowQmx) rowQmx.classList.toggle("dimmed", !qmxChecked && !isQmxRun && !isQmxWait);
+const mkDone = Boolean(run.mkExhausted || state.mkExhaustedToday);
+_setActStateSlot($("mk-state-dot"), isMkRun ? "running" : (mkDone ? "done" : ""));
 $("battle-count").textContent = String(state.stats.battle_count || 0); const flow = $("rewards-flow"); flow.innerHTML = ""; const tot = state.stats.rewards_total || {}; const items = [];
 CORE_REWARD_ORDER.forEach((k) => { if ((Number(tot[k]) || 0) > 0) items.push([k, tot[k]]); }); Object.keys(tot)
 .sort()
 .forEach((k) => { if (!CORE_REWARD_ORDER.includes(k) && (Number(tot[k]) || 0) > 0) { items.push([k, tot[k]]); } }); if (items.length === 0) { const empty = document.createElement("span");
-empty.className = "rewards-empty"; empty.textContent = "今日暂无收益"; flow.appendChild(empty); return; } items.forEach(([name, val]) => { const pill = document.createElement("div"); pill.className = "reward-pill";
+empty.className = "rewards-empty"; empty.textContent = "今日暂无收益"; flow.appendChild(empty); } else { items.forEach(([name, val]) => { const pill = document.createElement("div"); pill.className = "reward-pill";
 const formatted = `+${fmtNumComma(val)}`; pill.setAttribute("data-tip", `${name} · 今日新增 ${formatted}`); const iconUri = state.icons.reward_icons[name]; if (iconUri) { const img = document.createElement("img");
 img.className = "reward-ico-18"; img.src = iconUri; img.alt = dispRewardName(name); pill.appendChild(img); } else { const lbl = document.createElement("span"); lbl.style.fontSize = "12px";
-lbl.style.color = "var(--text-sub)"; lbl.textContent = dispRewardName(name); pill.appendChild(lbl); } const valEl = document.createElement("span"); const rCls = rewardBadgeClass(name); if (rCls) pill.classList.add(rCls); valEl.className = rCls ? `reward-val mono ${rCls}` : "reward-val mono"; valEl.textContent = formatted; pill.appendChild(valEl); flow.appendChild(pill); }); } function renderHudLeft() {
-const el = $("hud-left"); const run = state.run; if (run.hud.active && run.status === "running") { const hpVal = parseFloat(String(run.hud.hp).replace(/[^\d.]/g, "")) || 0; const maxHp = run.hud.maxHp || hpVal;
+lbl.style.color = "var(--text-sub)"; lbl.textContent = dispRewardName(name); pill.appendChild(lbl); } const valEl = document.createElement("span"); const rCls = rewardBadgeClass(name); if (rCls) pill.classList.add(rCls); valEl.className = rCls ? `reward-val mono ${rCls}` : "reward-val mono"; valEl.textContent = formatted; pill.appendChild(valEl); flow.appendChild(pill); }); }
+// 全明星推荐行
+const q = state.qmxState || {};
+const maxOk = q.max_success || 20, maxSw = q.max_switches || 15;
+const okN = Number(q.ok) || 0, swN = Number(q.switches) || 0;
+const qmxDone = Boolean(q.limit_hit || okN >= maxOk || swN >= maxSw);
+_setActStateSlot($("qmx-state-dot"), isQmxRun ? "running" : (qmxDone ? "done" : ""));
+if ($("qmx-progress-mini")) $("qmx-progress-mini").textContent = `${okN}/${maxOk}`;
+if ($("qmx-switch-mini")) $("qmx-switch-mini").textContent = `切房 ${swN}/${maxSw}`;
+if ($("qmx-quiet-tag")) $("qmx-quiet-tag").classList.toggle("hidden", !isQmxWait);
+const qFlow = $("qmx-rewards-flow");
+if (qFlow) {
+  qFlow.innerHTML = "";
+  const qItems = [];
+  if ((Number(q.coins) || 0) > 0) qItems.push(["金币", q.coins, "gold"]);
+  if ((Number(q.sticks) || 0) > 0) qItems.push(["星光棒", q.sticks, "star"]);
+  if (qItems.length === 0) {
+    const empty = document.createElement("span"); empty.className = "rewards-empty"; empty.textContent = "今日暂无收益"; qFlow.appendChild(empty);
+  } else {
+    qItems.forEach(([name, val, cls]) => {
+      const pill = document.createElement("div"); pill.className = `reward-pill ${cls}`;
+      const formatted = `+${fmtNumComma(val)}`;
+      pill.setAttribute("data-tip", `${name} · 今日新增 ${formatted}`);
+      const iconUri = state.icons.reward_icons[name];
+      if (iconUri) {
+        const img = document.createElement("img"); img.className = "reward-ico-18"; img.src = iconUri; img.alt = name; pill.appendChild(img);
+      } else {
+        const lbl = document.createElement("span"); lbl.style.fontSize = "12px"; lbl.textContent = name; pill.appendChild(lbl);
+      }
+      const valEl = document.createElement("span"); valEl.className = `reward-val mono ${cls}`; valEl.textContent = formatted;
+      pill.appendChild(valEl); qFlow.appendChild(pill);
+    });
+  }
+} } function renderHudLeft() {
+const el = $("hud-left"); const run = state.run; const qh = state.qmxHud || {};
+if (run.activeTask === "qmx" && qh.active) {
+  const wSec = Math.max(0, parseInt(qh.wait_sec, 10) || 0);
+  const wTxt = qh.phase === "snatching" ? "抢包中" : (qh.phase === "loading" ? "切房中" : `${wSec}s`);
+  el.innerHTML = `
+<div class="hud-metrics">
+<div class="hud-item"><span class="hud-lbl">房间</span><span class="hud-val mono">${escapeHtml(qh.rid || "--")}</span></div>
+<span class="hud-sep"></span>
+<div class="hud-item"><span class="hud-lbl">倒计时</span><span class="hud-val mono">${escapeHtml(wTxt)}</span></div>
+<span class="hud-sep"></span>
+<div class="hud-item"><span class="hud-lbl">已领</span><span class="hud-val mono">${escapeHtml(`${qh.ok || 0}/${qh.max_success || 20}`)}</span></div>
+</div>
+`;
+} else if (run.hud.active && run.status === "running") { const hpVal = parseFloat(String(run.hud.hp).replace(/[^\d.]/g, "")) || 0; const maxHp = run.hud.maxHp || hpVal;
 const hpLow = maxHp > 0 && hpVal / maxHp < 0.3; el.innerHTML = `
 <div class="hud-metrics">
 <div class="hud-item"><span class="hud-lbl">剩余</span><span class="hud-val mono">${escapeHtml(run.hud.remaining)}</span></div>
@@ -248,6 +370,10 @@ $("set-auto-daily").checked = Boolean(cfg.auto_claim_daily); $("set-auto-week-ac
 $("set-auto-perm-ach").checked = Boolean(cfg.auto_claim_perm_ach); $("set-stamp-limit").checked = Boolean(cfg.stamp_limit_enabled); $("set-stamp-threshold").value = cfg.stamp_limit_threshold ?? 2000;
 $("set-headless").checked = Boolean(cfg.headless_mode); $("set-show-stamp").checked = cfg.show_header_stamp !== false;
 $("set-auto-schedule").checked = Boolean(cfg.auto_schedule_enabled);
+if ($("set-run-priority")) {
+  $("set-run-priority").value = cfg.run_priority === "qmx" ? "qmx" : "magic_knight";
+  syncCustomSelect($("set-run-priority"));
+}
 function syncNotifyProviderUI() {
   const prov = ($("set-notify-provider") && $("set-notify-provider").value) || "serverchan";
   const isQmsg = prov === "qmsg";
@@ -289,7 +415,36 @@ $("set-sign-enabled").checked = Boolean(cfg.sign_enabled);
 ["client", "yuba", "fanshome", "points", "watchpoints", "stardiscover", "leveltask"].forEach((k) => {
   if ($(`set-sign-${k}`)) $(`set-sign-${k}`).checked = sOpts[k] !== false;
 });
+function renderQmxStatsUI(qRaw) {
+  const q = qRaw || state.qmxState || {};
+  const maxOk = q.max_success || 20;
+  const maxSw = q.max_switches || 15;
+  const prog = $("qmx-stat-progress");
+  if (prog) prog.textContent = `${q.ok || 0}/${maxOk} 次 · ${q.switches || 0}/${maxSw} 房`;
+  const el = $("qmx-stats-hint");
+  if (el) el.textContent = `金币 ${q.coins || 0} · 星光棒 ${q.sticks || 0}`;
+  const stEl = $("qmx-status-hint");
+  if (stEl) {
+    stEl.textContent = q.running
+      ? "正在执行切房抢包…"
+      : (q.limit_hit ? "今日已达领取上限" : "后台每 10 分钟检查一次");
+  }
+}
+function syncQmxFields() {
+  const on = Boolean($("set-qmx-enabled") && $("set-qmx-enabled").checked);
+  const wrap = $("qmx-opts-wrap");
+  if (wrap) wrap.classList.toggle("disabled", !on);
+}
 if ($("set-sign-star-follow")) $("set-sign-star-follow").checked = Boolean(cfg.sign_star_allow_follow);
+if ($("set-qmx-enabled")) $("set-qmx-enabled").checked = Boolean(cfg.qmx_enabled);
+const qOpts = cfg.qmx_opts || {};
+if ($("set-qmx-max-wait")) $("set-qmx-max-wait").value = qOpts.max_wait_sec ?? 180;
+if ($("set-qmx-max-success")) $("set-qmx-max-success").value = qOpts.max_success ?? 20;
+if ($("set-qmx-max-switches")) $("set-qmx-max-switches").value = qOpts.max_switches ?? 15;
+if ($("set-qmx-prefer-big")) $("set-qmx-prefer-big").checked = qOpts.prefer_big_reward !== false;
+if ($("set-qmx-quiet")) $("set-qmx-quiet").checked = qOpts.quiet_enabled !== false;
+syncQmxFields();
+renderQmxStatsUI();
 if ($("sign-status-hint") && state.signState) {
   $("sign-status-hint").textContent = state.signState.signed_today
     ? `今日已完成（${state.signState.last_date || ""}）`
@@ -300,11 +455,42 @@ const acc = state.account; $("sys-account-val").textContent = acc.logged_in
 : "未登录"; $("sys-stamp-val").textContent =
 state.stamp.count !== null && state.stamp.count !== undefined
 ? `${fmtNumComma(state.stamp.count)} 枚`
-: "--"; const dirEl = $("sys-data-dir"); dirEl.textContent = state.dataDir || ""; dirEl.title = state.dataDir || ""; const avEl = $("about-version"); const hvEl = $("app-version"); if (avEl && hvEl) avEl.textContent = hvEl.textContent || ""; } function switchSettingsTab(tab) { state.settingsTab = tab; document.querySelectorAll("#settings-tabs .seg-tab").forEach((b) => {
-b.classList.toggle("active", b.dataset.tab === tab); }); ["strategy", "rhythm", "sign", "notify", "system", "logs", "about"].forEach((t) => { const p = $(`tab-pane-${t}`); if (p) p.classList.toggle("active", t === tab); }); const isLogs = tab === "logs";
+: "--"; function renderUpdateBadge() {
+  const info = state.updateInfo || {};
+  const cur = state.appVersion || info.current || "v0.0.10";
+  const hasUpd = Boolean(info.has_update && info.latest);
+  const url = info.url || "https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest";
+  ["app-version", "about-version"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = hasUpd ? `可更新 ${info.latest}` : cur;
+    el.classList.toggle("has-update", hasUpd);
+    if (el.tagName === "A") {
+      el.href = url;
+      el.title = hasUpd
+        ? `发现新版本 ${info.latest}（当前 ${cur}），点击前往 GitHub Release 下载`
+        : `当前版本 ${cur}`;
+    }
+  });
+  const stEl = $("about-update-status");
+  if (stEl) {
+    if (info.checking) stEl.textContent = "正在检查…";
+    else if (hasUpd) stEl.textContent = `发现新版本 ${info.latest}`;
+    else if (info.error) stEl.textContent = "检查失败";
+    else if (info.checked_at) stEl.textContent = `已是最新 (${info.checked_at})`;
+    else stEl.textContent = "每 30 分钟自动检测";
+  }
+  const btn = $("btn-check-update");
+  if (btn) {
+    btn.disabled = Boolean(info.checking);
+    btn.textContent = info.checking ? "检查中…" : "检查新版本";
+  }
+}
+const dirEl = $("sys-data-dir"); dirEl.textContent = state.dataDir || ""; dirEl.title = state.dataDir || ""; renderUpdateBadge(); } function switchSettingsTab(tab) { state.settingsTab = tab; document.querySelectorAll("#settings-tabs .seg-tab").forEach((b) => {
+b.classList.toggle("active", b.dataset.tab === tab); }); ["strategy", "rhythm", "sign", "qmx", "notify", "system", "logs", "about"].forEach((t) => { const p = $(`tab-pane-${t}`); if (p) p.classList.toggle("active", t === tab); }); const isLogs = tab === "logs";
 $("settings-footer-config").classList.toggle("hidden", isLogs); $("settings-footer-logs").classList.toggle("hidden", !isLogs); if (isLogs) { renderDetailLogsFull(); } } function openSettings(defaultTab = "strategy") {
 populateSettingsForm(); switchSettingsTab(defaultTab); $("settings-backdrop").classList.remove("hidden"); } function closeSettings() { $("settings-backdrop").classList.add("hidden"); } async function saveSettings() {
-const ridRaw = ($("set-rid").value || "").trim(); if (ridRaw && (!/^\d+$/.test(ridRaw) || parseInt(ridRaw, 10) <= 0)) { await showDialog({ title: "输入错误", message: "直播间号必须是大于 0 的纯数字（留空则使用默认 84452）", showCancel: false });
+const ridRaw = ($("set-rid").value || "").trim(); const isRidValid = !ridRaw || /^[A-Za-z0-9_-]{1,64}$/.test(ridRaw) || /^(?:https?:\/\/)?(?:www\.|m\.)?douyu\.com\/[A-Za-z0-9_-]+/i.test(ridRaw); if (!isRidValid) { await showDialog({ title: "输入错误", message: "请输入纯数字房间号、靓号或 douyu.com 链接（留空则使用默认 84452）", showCancel: false });
 return; } const mode = document.querySelector("#set-combat-mode .seg-opt.active")?.dataset.val || "limit_dmg"; const gStrat = $("set-global-strategy").value; let skStrat = $("set-skill-strategy").value;
 let hrStrat = $("set-hero-strategy").value; if (gStrat === "default") { skStrat = "default"; hrStrat = "default"; } else if (gStrat === "weekly_perm_optimal") { skStrat = "weekly_perm_optimal";
 hrStrat = "achievement_priority"; }
@@ -334,9 +520,20 @@ sign_opts: {
   stardiscover: Boolean($("set-sign-stardiscover") && $("set-sign-stardiscover").checked),
   leveltask: Boolean($("set-sign-leveltask") && $("set-sign-leveltask").checked),
 },
-sign_star_allow_follow: Boolean($("set-sign-star-follow") && $("set-sign-star-follow").checked), };
-const res = await api()?.save_config(payload); if (res && res.config) { state.config = res.config; if (typeof res.stamp_warn === "boolean") state.stamp.warn = res.stamp_warn; renderHeader(); renderConsole();
-closeSettings(); showToast("设置已保存"); } } function rewardBadgeClass(name) { if (name === "陪伴印章") return "stamp"; if (name === "鱼丸") return "orange"; if (name === "个人额外亲密度buff") return "rose"; return ""; }
+sign_star_allow_follow: Boolean($("set-sign-star-follow") && $("set-sign-star-follow").checked),
+qmx_enabled: Boolean($("set-qmx-enabled") && $("set-qmx-enabled").checked),
+run_magic_knight: state.config.run_magic_knight !== false,
+run_qmx: Boolean(state.config.run_qmx),
+run_priority: ($("set-run-priority") && $("set-run-priority").value === "qmx") ? "qmx" : "magic_knight",
+qmx_opts: {
+  max_wait_sec: Math.max(30, Math.min(600, parseInt($("set-qmx-max-wait") && $("set-qmx-max-wait").value, 10) || 180)),
+  max_success: Math.max(1, Math.min(100, parseInt($("set-qmx-max-success") && $("set-qmx-max-success").value, 10) || 20)),
+  max_switches: Math.max(1, Math.min(100, parseInt($("set-qmx-max-switches") && $("set-qmx-max-switches").value, 10) || 15)),
+  prefer_big_reward: Boolean($("set-qmx-prefer-big") && $("set-qmx-prefer-big").checked),
+  quiet_enabled: Boolean($("set-qmx-quiet") && $("set-qmx-quiet").checked),
+}, };
+const res = await api()?.save_config(payload); if (res && res.ok === false && res.message) { await showDialog({ title: res.title || "保存失败", message: res.message, showCancel: false }); return; } if (res && res.config) { state.config = res.config; if (typeof res.stamp_warn === "boolean") state.stamp.warn = res.stamp_warn; renderHeader(); renderConsole();
+closeSettings(); showToast(res.toast || "设置已保存"); } } function rewardBadgeClass(name) { if (name === "陪伴印章") return "stamp"; if (name === "鱼丸") return "orange"; if (name === "个人额外亲密度buff") return "rose"; return ""; }
 function renderRewardFlowBadges(container, rewDict, small = false) { container.innerHTML = ""; const entries = Object.entries(rewDict || {}).filter(([, v]) => (Number(v) || 0) > 0); if (entries.length === 0) {
 const empty = document.createElement("span"); empty.style.fontSize = "12px"; empty.style.color = "var(--text-dim)"; empty.textContent = small ? "无奖励" : "暂无收益"; container.appendChild(empty); return; }
 entries.sort((a, b) => { const ia = CORE_REWARD_ORDER.indexOf(a[0]); const ib = CORE_REWARD_ORDER.indexOf(b[0]); if (ia !== -1 && ib !== -1) return ia - ib; if (ia !== -1) return -1; if (ib !== -1) return 1;
@@ -381,14 +578,31 @@ async function openBattleHistory() { state.hist.source = "all"; document.querySe
 await loadBattleHistory(""); $("history-backdrop").classList.remove("hidden"); } window.__onBackendBatch = function (batch) { if (!batch) return; if (batch.clear_stamp_warn) { state.stamp.warn = false;
 state.summaryLogs = state.summaryLogs.filter((e) => !(e.text || "").includes("[印章控领] ⚠️")); renderSummaryLogsFull(); renderHeader(); } if (batch.summary_logs && batch.summary_logs.length) {
 const hasWarn = batch.summary_logs.some((e) => (e.text || "").includes("[印章控领] ⚠️")); if (hasWarn) { state.stamp.warn = true; renderHeader(); } appendSummaryLogs(batch.summary_logs); }
-if (batch.debug_logs && batch.debug_logs.length) { appendDetailLogs(batch.debug_logs); } if (batch.status) { Object.assign(state.run, batch.status); renderConsole(); renderHudLeft(); } if (batch.stats) {
+if (batch.debug_logs && batch.debug_logs.length) { appendDetailLogs(batch.debug_logs); } if (batch.status) { Object.assign(state.run, batch.status); if (typeof batch.status.mkExhausted === "boolean") state.mkExhaustedToday = batch.status.mkExhausted; renderConsole(); renderRewards(); renderHudLeft(); } if (batch.stats) {
 const prevStamp = state.stamp.count; state.stats = batch.stats.stats || state.stats; if (batch.stats.stamp_count !== undefined) { state.stamp.count = batch.stats.stamp_count; }
 if (typeof batch.stats.stamp_warn === "boolean") { state.stamp.warn = batch.stats.stamp_warn; } state.stamp.refreshing = false; renderHeader(); renderRewards();
 if (prevStamp !== null && state.stamp.count !== null && prevStamp !== state.stamp.count) { const el = $("stamp-count"); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1400); } }
 if (batch.account) { state.account = batch.account; renderHeader(); } if (typeof batch.schedule_done_today === "boolean") { state.scheduleDoneToday = batch.schedule_done_today; renderConsole(); } if (batch.qr_login) { renderQrLoginState(batch.qr_login); } if (batch.claim_done === "daily") { state.claimingDaily = false; const btn = $("btn-claim-daily"); btn.disabled = false;
 btn.querySelector("span").textContent = "领取每日任务"; } else if (batch.claim_done === "ach") { state.claimingAch = false; const btn = $("btn-claim-ach"); btn.disabled = false;
-btn.querySelector("span").textContent = "领取成就奖励"; } if (batch.push_test_done) { resetTestPushButtons(); } if (batch.sign_state) { state.signState = batch.sign_state; if ($("sign-status-hint")) { $("sign-status-hint").textContent = state.signState.signed_today ? `今日已完成（${state.signState.last_date || ""}）` : "每日首次定时检查时自动执行"; } } if (batch.sign_done) { ["btn-quick-sign", "btn-run-sign-now"].forEach((id) => { const b = $(id); if (!b) return; b.disabled = false; const sp = b.querySelector("span"); if (sp) sp.textContent = id === "btn-quick-sign" ? "一键签到" : "立即签到"; }); } if (batch.toast) { showToast(batch.toast); } if (batch.dialog) {
-showDialog({ title: batch.dialog.title || "提示", message: batch.dialog.message || "", showCancel: false }); } }; function bindEvents() { initTooltips(); initCustomSelects(); $("btn-account").onclick = (e) => { e.stopPropagation();
+btn.querySelector("span").textContent = "领取成就奖励"; } if (batch.sign_state) { state.signState = batch.sign_state; } if (batch.update_info) { state.updateInfo = batch.update_info; const info = state.updateInfo; const cur = state.appVersion || info.current || "v0.0.10"; const hasUpd = Boolean(info.has_update && info.latest); const url = info.url || "https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest"; ["app-version", "about-version"].forEach((id) => { const el = $(id); if (!el) return; el.textContent = hasUpd ? `可更新 ${info.latest}` : cur; el.classList.toggle("has-update", hasUpd); if (el.tagName === "A") { el.href = url; el.title = hasUpd ? `发现新版本 ${info.latest}（当前 ${cur}），点击前往 GitHub Release 下载` : `当前版本 ${cur}`; } }); const stEl = $("about-update-status"); if (stEl) { if (info.checking) stEl.textContent = "正在检查…"; else if (hasUpd) stEl.textContent = `发现新版本 ${info.latest}`; else if (info.error) stEl.textContent = "检查失败"; else if (info.checked_at) stEl.textContent = `已是最新 (${info.checked_at})`; else stEl.textContent = "每 30 分钟自动检测"; } const btn = $("btn-check-update"); if (btn) { btn.disabled = Boolean(info.checking); btn.textContent = info.checking ? "检查中…" : "检查新版本"; } } if (batch.qmx_hud) { state.qmxHud = batch.qmx_hud; renderHudLeft(); } if (batch.qmx_state) { state.qmxState = batch.qmx_state; const q = batch.qmx_state; const qp = $("qmx-stat-progress"); if (qp) qp.textContent = `${q.ok || 0}/${q.max_success || 20} 次 · ${q.switches || 0}/${q.max_switches || 15} 房`; const qe = $("qmx-stats-hint"); if (qe) qe.textContent = `金币 ${q.coins || 0} · 星光棒 ${q.sticks || 0}`; const qs = $("qmx-status-hint"); if (qs) qs.textContent = q.running ? "正在执行切房抢包…" : (q.limit_hit ? "今日已达领取上限" : "后台每 10 分钟检查一次"); renderRewards(); } if (batch.push_test_done) { resetTestPushButtons(); } if (batch.sign_state) { state.signState = batch.sign_state; if ($("sign-status-hint")) { $("sign-status-hint").textContent = state.signState.signed_today ? `今日已完成（${state.signState.last_date || ""}）` : "每日首次定时检查时自动执行"; } } if (batch.sign_done) { ["btn-quick-sign", "btn-run-sign-now"].forEach((id) => { const b = $(id); if (!b) return; b.disabled = false; const sp = b.querySelector("span"); if (sp) sp.textContent = id === "btn-quick-sign" ? "一键签到" : "立即签到"; }); } if (batch.toast) { showToast(batch.toast); } if (batch.dialog) {
+showDialog({ title: batch.dialog.title || "提示", message: batch.dialog.message || "", showCancel: false }); } }; let _welcomeManual = false;
+function openWelcomeModal(manual = false) {
+  _welcomeManual = Boolean(manual);
+  const vw = $("welcome-version");
+  if (vw) vw.textContent = state.appVersion || "v0.0.10";
+  const bx = $("btn-welcome-x");
+  if (bx) bx.classList.toggle("hidden", !_welcomeManual);
+  const bd = $("welcome-backdrop");
+  if (bd) bd.classList.remove("hidden");
+}
+async function closeWelcomeModal(ack = false) {
+  const bd = $("welcome-backdrop");
+  if (bd) bd.classList.add("hidden");
+  if (ack && !_welcomeManual) {
+    try { await api()?.ack_welcome(); } catch (_) {}
+  }
+}
+function bindEvents() { initTooltips(); initCustomSelects(); $("btn-account").onclick = (e) => { e.stopPropagation();
 $("account-menu").classList.toggle("hidden"); }; document.addEventListener("click", () => { $("account-menu").classList.add("hidden"); }); let _qrPollTimer = null;
 function stopQrPoll() { if (_qrPollTimer) { clearInterval(_qrPollTimer); _qrPollTimer = null; } }
 function closeQrModal() { stopQrPoll(); $("qr-backdrop").classList.add("hidden"); }
@@ -460,10 +674,26 @@ await api()?.refresh_stamp_balance(); }; const _runSignNow = async () => {
 };
 if ($("btn-quick-sign")) $("btn-quick-sign").onclick = _runSignNow;
 if ($("btn-run-sign-now")) $("btn-run-sign-now").onclick = _runSignNow;
+if ($("btn-check-update")) {
+  $("btn-check-update").onclick = async () => {
+    const btn = $("btn-check-update");
+    btn.disabled = true; btn.textContent = "检查中…";
+    if ($("about-update-status")) $("about-update-status").textContent = "正在检查…";
+    try { await api()?.check_for_update(); } catch (_) { btn.disabled = false; btn.textContent = "检查新版本"; }
+  };
+}
+["app-version", "about-version"].forEach((id) => {
+  const el = $(id);
+  if (el && el.tagName === "A") {
+    el.addEventListener("click", (e) => {
+      if (!el.classList.contains("has-update")) e.preventDefault();
+    });
+  }
+});
 $("btn-open-settings").onclick = () => openSettings("strategy"); $("round-mode-select").onchange = async () => { const mode = $("round-mode-select").value;
 state.config.round_mode = mode; renderConsole(); await api()?.save_round_config(mode, parseInt($("custom-rounds-input").value, 10) || 1); }; $("custom-rounds-input").onchange = async () => {
 const cnt = Math.max(1, parseInt($("custom-rounds-input").value, 10) || 1); $("custom-rounds-input").value = cnt; state.config.custom_rounds = cnt; await api()?.save_round_config($("round-mode-select").value, cnt); };
-$("btn-battle-history").onclick = openBattleHistory; $("btn-copy-summary").onclick = () => { const txt = state.summaryLogs.map((e) => (e.ts ? `${e.ts}  ${e.text}` : e.text)).join("\n"); copyText(txt, "已复制主界面运行日志"); };
+$("btn-battle-history").onclick = openBattleHistory; if ($("btn-qmx-summary")) $("btn-qmx-summary").onclick = () => openSettings("qmx"); $("btn-copy-summary").onclick = () => { const txt = state.summaryLogs.map((e) => (e.ts ? `${e.ts}  ${e.text}` : e.text)).join("\n"); copyText(txt, "已复制主界面运行日志"); };
 $("btn-detail-logs").onclick = () => openSettings("logs"); $("btn-clear-summary").onclick = async () => { state.summaryLogs = []; renderSummaryLogsFull(); await api()?.clear_summary_logs(); };
 $("btn-close-settings").onclick = closeSettings; $("btn-cancel-settings").onclick = closeSettings; $("btn-close-detail-logs").onclick = closeSettings; $("btn-save-settings").onclick = saveSettings;
 $("btn-reset-defaults").onclick = async () => { const ok = await showDialog({ title: "恢复默认设置", message: "确定将全部配置恢复为出厂默认值吗？" }); if (!ok) return; const res = await api()?.reset_default_config(); if (res && res.config) {
@@ -501,7 +731,17 @@ const handleClaimWithPreview = async (kind) => {
   } catch (_) { resetBtn(); showToast("查询或领取失败，请重试"); }
 };
 $("btn-claim-daily").onclick = () => handleClaimWithPreview("daily");
-$("btn-claim-ach").onclick = () => handleClaimWithPreview("ach"); $("btn-open-dir").onclick = () => api()?.open_data_dir();
+$("btn-claim-ach").onclick = () => handleClaimWithPreview("ach");
+if ($("btn-welcome-ack")) $("btn-welcome-ack").onclick = () => closeWelcomeModal(true);
+if ($("btn-welcome-x")) $("btn-welcome-x").onclick = () => closeWelcomeModal(false);
+if ($("btn-welcome-star")) $("btn-welcome-star").onclick = () => api()?.open_github_repo();
+if ($("welcome-backdrop")) {
+  $("welcome-backdrop").addEventListener("click", (e) => {
+    if (_welcomeManual && e.target === $("welcome-backdrop")) closeWelcomeModal(false);
+  });
+}
+if ($("btn-open-welcome")) $("btn-open-welcome").onclick = () => openWelcomeModal(true);
+$("btn-open-dir").onclick = () => api()?.open_data_dir();
 $("schedule-badge").onclick = () => openSettings("system");
 $("set-stamp-limit").onchange = () => {
   const on = Boolean($("set-stamp-limit").checked);
@@ -511,6 +751,12 @@ $("set-stamp-limit").onchange = () => {
 $("set-notify-enabled").onchange = () => {
   $("notify-fields-wrap").classList.toggle("disabled", !$("set-notify-enabled").checked);
 };
+if ($("set-qmx-enabled")) {
+  $("set-qmx-enabled").onchange = () => {
+    const wrap = $("qmx-opts-wrap");
+    if (wrap) wrap.classList.toggle("disabled", !$("set-qmx-enabled").checked);
+  };
+}
 $("set-notify-provider").onchange = () => {
   const prov = $("set-notify-provider").value || "serverchan";
   const isQmsg = prov === "qmsg";
@@ -611,17 +857,24 @@ const idx = state.hist.dates.indexOf(state.hist.date); if (idx !== -1 && idx < s
 $("btn-hist-next").onclick = async () => { const idx = state.hist.dates.indexOf(state.hist.date); if (idx > 0) { const d = state.hist.dates[idx - 1]; await loadBattleHistory(d); showToast(`已切换至 ${d} 的战报记录`); } };
 document.querySelectorAll("#hist-source-tabs .seg-opt").forEach((b) => { b.onclick = () => { state.hist.source = b.dataset.src; document.querySelectorAll("#hist-source-tabs .seg-opt").forEach((x) => {
 x.classList.toggle("active", x === b); }); renderHistoryContent(); }; }); document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") { e.preventDefault();
-openSettings("logs"); } else if (e.key === "Escape") { if (_openCs) { closeCustomSelects(); } else if (!$("dialog-backdrop").classList.contains("hidden")) { $("btn-dialog-cancel").click(); } else if (!$("settings-backdrop").classList.contains("hidden")) {
+openSettings("logs"); } else if (e.key === "Escape") { if (_openCs) { closeCustomSelects(); } else if (!$("welcome-backdrop").classList.contains("hidden")) { if (_welcomeManual) closeWelcomeModal(false); } else if (!$("dialog-backdrop").classList.contains("hidden")) { $("btn-dialog-cancel").click(); } else if (!$("settings-backdrop").classList.contains("hidden")) {
 closeSettings(); } else if (!$("history-backdrop").classList.contains("hidden")) { $("history-backdrop").classList.add("hidden"); } else if (!$("shot-backdrop").classList.contains("hidden")) { $("shot-backdrop").classList.add("hidden"); } else if (!$("qr-backdrop").classList.contains("hidden")) { $("btn-qr-cancel").click(); } } }); } async function init() { bindEvents(); const a = api(); if (!a) return;
-const initData = await a.get_init_state(); if (!initData) return; if (initData.version && $("app-version")) $("app-version").textContent = initData.version; state.config = initData.config || {}; state.account = initData.account || state.account; state.stamp.count = initData.stamp_count;
-state.stamp.warn = Boolean(initData.stamp_warn); state.scheduleDoneToday = Boolean(initData.schedule_done_today); state.signState = initData.sign_state || null; state.stats = initData.stats || state.stats; state.icons = initData.icons || state.icons; state.dataDir = initData.data_dir || "";
+const initData = await a.get_init_state(); if (!initData) return; if (initData.version) state.appVersion = initData.version; if (initData.update_info) state.updateInfo = initData.update_info; if (initData.version && $("app-version")) $("app-version").textContent = initData.version; state.config = initData.config || {}; state.account = initData.account || state.account; state.stamp.count = initData.stamp_count;
+state.stamp.warn = Boolean(initData.stamp_warn); state.scheduleDoneToday = Boolean(initData.schedule_done_today); state.signState = initData.sign_state || null; state.qmxState = initData.qmx_state || null; state.stats = initData.stats || state.stats; state.icons = initData.icons || state.icons; state.dataDir = initData.data_dir || "";
 state.summaryLogs = initData.summary_logs || []; state.debugLogs = initData.debug_logs || [];
+state.qmxHud = initData.qmx_hud || null;
+state.mkExhaustedToday = Boolean(initData.mk_exhausted_today);
+if (state.updateInfo && state.updateInfo.has_update && state.updateInfo.latest) {
+  const el = $("app-version");
+  if (el) { el.textContent = `可更新 ${state.updateInfo.latest}`; el.classList.add("has-update"); el.href = state.updateInfo.url || "https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest"; el.title = `发现新版本 ${state.updateInfo.latest}（当前 ${state.appVersion || "v0.0.10"}），点击前往 GitHub Release 下载`; }
+}
 if (window.__MK_WEB_MODE__) {
   const hlRow = $("set-headless") && $("set-headless").closest(".pref-row");
   if (hlRow) hlRow.classList.add("hidden");
   if ($("btn-open-dir")) $("btn-open-dir").classList.add("hidden");
 }
-renderHeader(); renderConsole(); renderRewards(); renderSummaryLogsFull(); }
+renderHeader(); renderConsole(); renderRewards(); renderSummaryLogsFull();
+if (initData.show_welcome) openWelcomeModal(false); }
 if (window.pywebview && window.pywebview.api) {
   init();
 } else if (window.__MK_WEB_MODE__) {

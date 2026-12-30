@@ -9,6 +9,7 @@ hiddenimports = [
     "qr_login",
     "notifier",
     "douyu_sign",
+    "qmx_redbag",
     "storage",
     "strategy",
     "webview", "webview.platforms", "webview.platforms.winforms", "webview.platforms.edgechromium",

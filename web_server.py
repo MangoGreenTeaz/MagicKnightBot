@@ -22,9 +22,9 @@ import notifier
 _STATIC_DIR = os.path.join(ROOT, "web")
 _ALLOWED_API = frozenset({
     "get_init_state", "start_bot", "stop_after_match", "force_stop", "skip_rest",
-    "refresh_stamp_balance", "save_round_config", "save_config", "reset_default_config",
+    "refresh_stamp_balance", "save_round_config", "save_run_selection", "save_config", "reset_default_config",
     "test_push_notification", "preview_claimable_rewards", "claim_daily_tasks",
-    "claim_achievements", "run_daily_sign", "get_sign_state", "get_battle_history", "get_timeout_screenshot", "trigger_douyu_login", "get_qr_login_state",
+    "claim_achievements", "run_daily_sign", "get_sign_state", "get_qmx_state", "stop_qmx", "check_for_update", "ack_welcome", "open_github_repo", "get_battle_history", "get_timeout_screenshot", "trigger_douyu_login", "get_qr_login_state",
     "refresh_qr_login", "cancel_qr_login", "logout_account",
     "open_data_dir", "export_debug_logs", "clear_summary_logs", "clear_debug_logs",
     "copy_to_clipboard",

@@ -44,7 +44,7 @@ def _cfg_attr(name, default):
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 STATS_FILE = os.path.join(DATA_DIR, "daily_stats.json")
 AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
-APP_VERSION = "v0.0.9"
+APP_VERSION = "v0.0.10"
 
 
 def cleanup_old_logs(log_dir=None, keep_days=14):
@@ -108,6 +108,17 @@ DEFAULT_SIGN_OPTS = {
     "leveltask": True,
 }
 DEFAULT_SIGN_STAR_ALLOW_FOLLOW = True
+DEFAULT_QMX_ENABLED = False
+DEFAULT_RUN_MAGIC_KNIGHT = True
+DEFAULT_RUN_QMX = False
+DEFAULT_RUN_PRIORITY = "magic_knight"
+DEFAULT_QMX_OPTS = {
+    "max_wait_sec": 180,
+    "max_success": 20,
+    "max_switches": 15,
+    "prefer_big_reward": True,
+    "quiet_enabled": True,
+}
 DEFAULT_STAMP_LIMIT_ENABLED = False
 DEFAULT_STAMP_LIMIT_THRESHOLD = 2000
 DEFAULT_ROUND_MODE = "unlimited_free"
@@ -427,6 +438,77 @@ def save_sign_last_summary(uid, summary):
     else:
         nxt.pop(uk, None)
     return update_config({"sign_last_summary_by_uid": nxt})
+
+def get_saved_qmx_enabled():
+    return bool(_load_config_ro().get("qmx_enabled", DEFAULT_QMX_ENABLED))
+
+def save_qmx_enabled(enabled):
+    return update_config({"qmx_enabled": bool(enabled)})
+
+def get_saved_run_magic_knight():
+    v = _load_config_ro().get("run_magic_knight")
+    return bool(v) if isinstance(v, bool) else DEFAULT_RUN_MAGIC_KNIGHT
+
+def save_run_magic_knight(enabled):
+    return update_config({"run_magic_knight": bool(enabled)})
+
+def get_saved_run_qmx():
+    v = _load_config_ro().get("run_qmx")
+    return bool(v) if isinstance(v, bool) else get_saved_qmx_enabled()
+
+def save_run_qmx(enabled):
+    return update_config({"run_qmx": bool(enabled)})
+
+def get_saved_run_priority():
+    v = str(_load_config_ro().get("run_priority") or DEFAULT_RUN_PRIORITY).strip()
+    return v if v in ("magic_knight", "qmx") else DEFAULT_RUN_PRIORITY
+
+def save_run_priority(priority):
+    v = str(priority or DEFAULT_RUN_PRIORITY).strip()
+    return update_config({"run_priority": v if v in ("magic_knight", "qmx") else DEFAULT_RUN_PRIORITY})
+
+def get_saved_last_seen_version():
+    return str(_load_config_ro().get("last_seen_version") or "").strip()
+
+def save_last_seen_version(version):
+    return update_config({"last_seen_version": str(version or "").strip() or None})
+
+def get_saved_qmx_opts():
+    raw = _load_config_ro().get("qmx_opts")
+    out = dict(DEFAULT_QMX_OPTS)
+    if isinstance(raw, dict):
+        for k in DEFAULT_QMX_OPTS:
+            if k in raw:
+                out[k] = raw[k]
+    return out
+
+def save_qmx_opts(opts):
+    cur = get_saved_qmx_opts()
+    if isinstance(opts, dict):
+        for k in DEFAULT_QMX_OPTS:
+            if k in opts:
+                cur[k] = opts[k]
+    return update_config({"qmx_opts": cur})
+
+def get_saved_qmx_state(uid=None):
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return {}
+    m = _load_config_ro().get("qmx_state_by_uid")
+    val = m.get(uk) if isinstance(m, dict) else None
+    return dict(val) if isinstance(val, dict) else {}
+
+def save_qmx_state(uid, state):
+    uk = str(uid or "").strip()
+    if not uk or uk == "default":
+        return False
+    cur = _load_config_ro().get("qmx_state_by_uid")
+    nxt = dict(cur) if isinstance(cur, dict) else {}
+    if isinstance(state, dict) and state:
+        nxt[uk] = dict(state)
+    else:
+        nxt.pop(uk, None)
+    return update_config({"qmx_state_by_uid": nxt})
 
 def get_saved_star_follow_pending(uid=None):
     uk = str(uid or "").strip()

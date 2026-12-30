@@ -36,6 +36,145 @@ STATS_Q = queue.Queue()
 STATUS_Q = queue.Queue()
 
 STAMP_POLL_INTERVAL_SEC = 10 * 60
+UPDATE_CHECK_INTERVAL_SEC = 30 * 60
+GITHUB_RELEASES_API = "https://api.github.com/repos/MangoGreenTeaz/MagicKnightBot/releases/latest"
+GITHUB_RELEASES_LATEST_URL = "https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest"
+GITHUB_REPO_URL = "https://github.com/MangoGreenTeaz/MagicKnightBot"
+QMX_QUIET_PUSH_NOTE = "全明星推荐当前处于静默时段，等待非静默时段将开始挂机"
+
+
+def should_show_welcome(is_frozen, last_seen_version, current_version, force_env=False, web_mode=False):
+    """判断是否自动弹出首次启动/更新欢迎与免责声明弹窗。"""
+    if web_mode:
+        return False
+    if force_env:
+        return True
+    if not is_frozen:
+        return False
+    return str(last_seen_version or "").strip() != str(current_version or "").strip()
+
+
+def decide_serial_order(run_mk, run_qmx, priority="magic_knight", qmx_quiet=False, mk_done=False, qmx_done=False):
+    """返回本次双活动串行执行队列，元素为 'magic_knight' 或 'qmx'。
+
+    规则：
+    - 若某项今日已完成/达上限，则跳过；
+    - 全明星处于静默时段（00:30~10:00）时，即便设为全明星优先，也自动先执行魔法骑士，
+      再在队列中保留 'qmx' 供魔法骑士完成后进入可中断静默等待。
+    """
+    tasks = []
+    if run_mk and not mk_done:
+        tasks.append("magic_knight")
+    if run_qmx and not qmx_done:
+        tasks.append("qmx")
+    if len(tasks) <= 1:
+        return tasks
+    if priority == "qmx" and not qmx_quiet:
+        return ["qmx", "magic_knight"]
+    return ["magic_knight", "qmx"]
+
+
+def _parse_version_tuple(ver):
+    s = str(ver or "").strip().lstrip("vV")
+    m = re.search(r"\d+(?:\.\d+)*", s)
+    if not m:
+        return ()
+    return tuple(int(x) for x in m.group(0).split("."))
+
+
+def _parse_version_key(ver):
+    s = str(ver or "").strip().lstrip("vV")
+    m = re.search(r"(\d+(?:\.\d+)*)(?:-([0-9A-Za-z._-]+))?", s)
+    if not m:
+        return (), 0, ""
+    nums = tuple(int(x) for x in m.group(1).split("."))
+    pre = (m.group(2) or "").strip().lower()
+    return nums, (0 if pre else 1), pre
+
+
+def _is_newer_version(latest, current):
+    lt, l_fin, l_pre = _parse_version_key(latest)
+    ct, c_fin, c_pre = _parse_version_key(current)
+    if not lt or not ct:
+        return False
+    ln = max(len(lt), len(ct))
+    lp = lt + (0,) * (ln - len(lt))
+    cp = ct + (0,) * (ln - len(ct))
+    if lp != cp:
+        return lp > cp
+    if l_fin != c_fin:
+        return l_fin > c_fin
+    return l_pre > c_pre
+
+
+def fetch_latest_release(timeout=8):
+    """检测 GitHub 最新 Release 版本号。
+
+    优先请求网页版 /releases/latest 读取 302 Location 中的 tag（不受 api.github.com
+    匿名 60 次/小时限流影响，适合共享代理 IP）；未命中时回退至 GitHub REST API。
+    """
+    import urllib.request
+    import urllib.error
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+            return None
+
+    def _result(tag, url):
+        return {
+            "ok": True,
+            "current": botmod.APP_VERSION,
+            "latest": tag,
+            "url": url if str(url).startswith("https://") else GITHUB_RELEASES_LATEST_URL,
+            "has_update": _is_newer_version(tag, botmod.APP_VERSION),
+            "checked_at": datetime.datetime.now().strftime("%H:%M:%S"),
+        }
+
+    # 方案 1：网页版 302 重定向（无 API 限流，偶发代理 EOF 自动重试 1 次）
+    for _attempt in range(2):
+        try:
+            opener = urllib.request.build_opener(_NoRedirect)
+            req = urllib.request.Request(
+                GITHUB_RELEASES_LATEST_URL,
+                headers={
+                    "User-Agent": f"Mozilla/5.0 MagicKnightBot/{botmod.APP_VERSION}",
+                    "Connection": "close",
+                },
+                method="HEAD",
+            )
+            try:
+                with opener.open(req, timeout=timeout) as resp:
+                    loc = resp.headers.get("Location") or resp.geturl() or ""
+            except urllib.error.HTTPError as e:
+                loc = (e.headers.get("Location") if e.headers else "") or ""
+            m = re.search(r"/releases/tag/([^/?#]+)", loc)
+            if m:
+                tag = m.group(1).strip()
+                full_url = loc if loc.startswith("https://") else ("https://github.com" + loc if loc.startswith("/") else GITHUB_RELEASES_LATEST_URL)
+                return _result(tag, full_url)
+            break
+        except Exception:
+            if _attempt == 0:
+                time.sleep(0.4)
+
+    # 方案 2：兜底 GitHub REST API
+    req = urllib.request.Request(
+        GITHUB_RELEASES_API,
+        headers={
+            "User-Agent": f"MagicKnightBot/{botmod.APP_VERSION}",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        tag = str((data or {}).get("tag_name") or "").strip()
+        html_url = str((data or {}).get("html_url") or GITHUB_RELEASES_LATEST_URL).strip()
+        if not tag:
+            return {"ok": False, "message": "未获取到最新版本号"}
+        return _result(tag, html_url)
+    except Exception as e:
+        return {"ok": False, "message": str(e)[:80] or "网络请求失败"}
 
 
 def _enable_dpi_awareness():
@@ -109,9 +248,30 @@ class AppController:
         self._stamp_last_click_ts = 0.0
         self._stamp_warn_active = False
         self._stamp_timer = None
+        self._update_timer = None
+        self._update_checking = False
+        self._update_info = {
+            "current": botmod.APP_VERSION,
+            "latest": "",
+            "url": GITHUB_RELEASES_LATEST_URL,
+            "has_update": False,
+            "checked_at": "",
+            "checking": False,
+            "error": "",
+        }
         self._last_schedule_slot = None
         self._sign_last_check_ts = 0.0
         self._sign_sched_state = {}
+        self._qmx_last_check_ts = 0.0
+        self._qmx_running = False
+        self._start_lock = threading.Lock()
+        self._qmx_stop_event = threading.Event()
+        self._serial_cancelled = False
+        self._active_task = ""  # "" | "magic_knight" | "qmx" | "qmx_waiting"
+        self._pending_task = ""  # "" | "magic_knight" | "qmx"
+        self._mk_exhausted_date = ""
+        self._deferred_mk_notify = None
+        self._qmx_hud = {"active": False, "rid": "", "wait_sec": 0, "ok": 0, "max_success": 20, "phase": "idle"}
 
         self._run_start_ts = None
         self._active_round_idx = 0
@@ -247,6 +407,11 @@ class AppController:
             "sign_enabled": botmod.get_saved_sign_enabled(),
             "sign_opts": botmod.get_saved_sign_opts(),
             "sign_star_allow_follow": botmod.get_saved_sign_star_allow_follow(),
+            "qmx_enabled": botmod.get_saved_qmx_enabled(),
+            "qmx_opts": botmod.get_saved_qmx_opts(),
+            "run_magic_knight": botmod.get_saved_run_magic_knight(),
+            "run_qmx": botmod.get_saved_run_qmx(),
+            "run_priority": botmod.get_saved_run_priority(),
         }
 
     def get_account_dict(self):
@@ -281,6 +446,8 @@ class AppController:
     def start_background_tasks(self):
         threading.Thread(target=lambda: botmod.cleanup_old_logs(keep_days=14), daemon=True).start()
         threading.Thread(target=self._pump_loop, daemon=True).start()
+        threading.Timer(3.0, lambda: self.check_update_async(manual=False)).start()
+        self._schedule_update_poll(reset=True)
         if botmod.has_login():
             threading.Timer(
                 0.4,
@@ -291,6 +458,75 @@ class AppController:
                 ),
             ).start()
             self._schedule_stamp_poll(reset=True)
+
+    def _schedule_update_poll(self, reset=False):
+        if self._stop_event.is_set():
+            return
+        if reset and self._update_timer is not None:
+            try:
+                self._update_timer.cancel()
+            except Exception:
+                pass
+            self._update_timer = None
+        if self._update_timer is not None:
+            return
+        t = threading.Timer(UPDATE_CHECK_INTERVAL_SEC, self._poll_update_tick)
+        t.daemon = True
+        self._update_timer = t
+        t.start()
+
+    def _poll_update_tick(self):
+        self._update_timer = None
+        if self._stop_event.is_set():
+            return
+        self.check_update_async(manual=False)
+        self._schedule_update_poll()
+
+    def check_update_async(self, manual=False):
+        if self._update_checking:
+            return {"ok": True, "async": True, "checking": True}
+        self._update_checking = True
+        self._update_info["checking"] = True
+        self._emit_ui({"update_info": dict(self._update_info)})
+
+        def _worker():
+            toast = ""
+            try:
+                res = fetch_latest_release(timeout=8)
+                if res.get("ok"):
+                    self._update_info.update({
+                        "current": botmod.APP_VERSION,
+                        "latest": res["latest"],
+                        "url": res["url"],
+                        "has_update": bool(res["has_update"]),
+                        "checked_at": res["checked_at"],
+                        "error": "",
+                    })
+                    if res["has_update"]:
+                        toast = f"发现新版本 {res['latest']}（当前 {botmod.APP_VERSION}）"
+                        if manual:
+                            self._log(f"[更新] {toast}，点击顶栏版本号可前往 GitHub 下载", "win")
+                    elif manual:
+                        toast = f"当前已是最新版本（{botmod.APP_VERSION}）"
+                else:
+                    msg = res.get("message") or "网络异常"
+                    self._update_info["error"] = msg
+                    if manual:
+                        toast = f"检查更新失败：{msg}"
+            except Exception as e:
+                self._update_info["error"] = str(e)[:80]
+                if manual:
+                    toast = f"检查更新异常：{e}"
+            finally:
+                self._update_checking = False
+                self._update_info["checking"] = False
+                ev = {"update_info": dict(self._update_info)}
+                if manual and toast:
+                    ev["toast"] = toast
+                self._emit_ui(ev)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True, "async": True}
 
     def _schedule_stamp_poll(self, reset=False):
         if self._stop_event.is_set():
@@ -440,7 +676,7 @@ class AppController:
                     new_summary.extend(ev["summary_logs"])
                 if ev.get("debug_logs"):
                     new_debug.extend(ev["debug_logs"])
-                for k in ("toast", "dialog", "claim_done", "push_test_done", "account", "stats", "status", "qr_login"):
+                for k in ("toast", "dialog", "claim_done", "push_test_done", "account", "stats", "status", "qr_login", "update_info", "sign_state", "qmx_state", "qmx_hud"):
                     if k in ev:
                         batch[k] = ev[k]
 
@@ -476,6 +712,7 @@ class AppController:
 
             self._check_hourly_auto_schedule()
             self._check_auto_sign()
+            self._check_auto_qmx()
             self._stop_event.wait(0.2)
 
     def _reset_schedule_lock(self):
@@ -510,7 +747,7 @@ class AppController:
         if getattr(self, "_schedule_done_date", None) == today_key:
             return
 
-        if self.running or self.logging_in:
+        if self.running or self.logging_in or getattr(self, "_active_task", ""):
             return
         if not botmod.CHROME or not botmod.has_login():
             self._log("[定时挂机] %02d:05 检查：未检测到登录态或浏览器，跳过本次" % cur.hour, "dim")
@@ -572,168 +809,353 @@ class AppController:
             "maxHp": self._hud_max_hp,
         }
 
-    def start_bot(self, round_mode, custom_count):
-        if self.running:
-            return {"ok": False, "title": "提示", "message": "挂机已在运行中"}
-        if not botmod.CHROME:
-            return {
-                "ok": False,
-                "title": "缺少浏览器",
-                "message": "未检测到 Chrome/Edge。\n请先安装 Google Chrome，或设置环境变量 CHROME_PATH 指向 chrome.exe",
-            }
-        if not botmod.has_login():
-            self._log("[拦截] 未检测到斗鱼登录态，请先点击右上角「登录斗鱼」完成登录", "warn")
-            return {"ok": False, "title": "未登录", "message": "当前尚未登录斗鱼账号，请先点击右上角完成登录后再开始挂机！"}
-        self._reset_schedule_lock()
+    def _mk_exhausted_today(self):
+        return bool(self._mk_exhausted_date and self._mk_exhausted_date == botmod._today_str())
 
-        raw_rid = botmod.get_saved_rid()
-        used_default_rid = False
-        if not raw_rid:
-            rid = botmod.DEFAULT_RID
-            used_default_rid = True
-        else:
-            rid = int(raw_rid)
-
-        if round_mode == "custom":
-            rounds = max(1, int(custom_count or 1))
-            botmod.save_custom_rounds(rounds)
-        else:
-            rounds = 0
-        botmod.save_round_mode(round_mode)
-
-        def _pair(lo, hi, d_lo, d_hi):
-            try:
-                lo_f = max(0.0, float(lo))
-                hi_f = max(0.0, float(hi))
-            except Exception:
-                return d_lo, d_hi
-            if hi_f <= 0 and lo_f > 0:
-                hi_f = lo_f
-            if lo_f > hi_f:
-                lo_f, hi_f = hi_f, lo_f
-            return lo_f, hi_f
-
-        g_lo, g_hi = botmod.get_saved_gap()
-        p_lo, p_hi = botmod.get_saved_play_duration()
-        r_lo, r_hi = botmod.get_saved_rest_duration()
-        gap_min, gap_max = _pair(g_lo, g_hi, botmod.DEFAULT_GAP_MIN, botmod.DEFAULT_GAP_MAX)
-        play_min, play_max = _pair(p_lo, p_hi, botmod.DEFAULT_PLAY_MIN, botmod.DEFAULT_PLAY_MAX)
-        rest_min, rest_max = _pair(r_lo, r_hi, botmod.DEFAULT_REST_MIN, botmod.DEFAULT_REST_MAX)
-
-        self.running = True
-        self._active_rounds_total = rounds
-        self._active_round_idx = 0
-        self._stop_after_requested = False
-        self._run_start_ts = time.time()
-        self._rest_status_override = ""
-        self._last_hud_state = {
-            "status": "running",
-            "statusText": "核验中",
-            "roundIdx": 0,
-            "roundsTotal": rounds,
-            "stopAfterRequested": False,
-            "elapsedSec": 0,
-            "restRatio": 0.0,
-            "hud": {"active": False, "remaining": "--:--", "kills": "0", "coins": "0", "hp": "0", "maxHp": 0},
-        }
+    def _sync_task_status(self, status, status_text, active_task="", pending_task="", rest_ratio=0.0):
+        self._active_task = active_task
+        self._pending_task = pending_task
+        self._last_hud_state.update(
+            status=status,
+            statusText=status_text,
+            activeTask=active_task,
+            pendingTask=pending_task,
+            restRatio=rest_ratio,
+        )
         self._emit_ui({"status": json.loads(json.dumps(self._last_hud_state))})
 
-        if used_default_rid:
-            self._log("[系统] 房间号未设置，已使用默认房间号 %d" % rid, "sys")
-        self._log("[系统] 正在核验直播间 %d 是否存在…" % rid, "sys")
+    def _build_qmx_summary_text(self, st):
+        st = st or {}
+        ok_n = int(st.get("ok") or 0)
+        coins = int(st.get("coins") or 0)
+        sticks = int(st.get("sticks") or 0)
+        sw = int(st.get("switches") or 0)
+        return f"今日已领 **{ok_n}** 次 · 切房 **{sw}** 次 · 金币 **+{coins}** · 星光棒 **+{sticks}**"
 
-        threading.Thread(
-            target=self._verify_and_run_worker,
-            args=(rid, used_default_rid, rounds, round_mode, gap_min, gap_max, play_min, play_max, rest_min, rest_max),
-            daemon=True,
-        ).start()
+    def _send_merged_or_qmx_push(self, qmx_res, mk_deferred=None, event="complete"):
+        import notifier
+        q_st = (qmx_res or {}).get("state") or self.get_qmx_state()
+        q_line = self._build_qmx_summary_text(q_st)
+        if mk_deferred:
+            title = f"{mk_deferred['title']} + 全明星推荐"
+            desp = f"{mk_deferred['desp']}\n\n---\n\n### 全明星推荐战果\n{q_line}"
+            short = f"{mk_deferred.get('short') or '双任务完成'} · 星荐+{int(q_st.get('coins') or 0)}金"
+        else:
+            title = "MagicKnightBot · 全明星推荐完成"
+            desp = notifier.format_markdown_report(
+                heading="全明星推荐挂机完成",
+                summary=q_line,
+                fields=[
+                    ("已领次数", f"**{int(q_st.get('ok') or 0)}** / {int(q_st.get('max_success') or 20)}"),
+                    ("切房次数", f"**{int(q_st.get('switches') or 0)}** / {int(q_st.get('max_switches') or 15)}"),
+                    ("时间", f"`{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`"),
+                ],
+            )
+            short = f"星荐完成 · 金币+{int(q_st.get('coins') or 0)}"
+        try:
+            notifier.send_wechat(title, desp, options={"short": short[:60]}, log_fn=botmod.log, event=event)
+        except Exception as e:
+            self._log(f"[推送] 发送异常：{e}", "warn")
+
+    def _is_qmx_quiet_now(self):
+        import qmx_redbag
+        opts = botmod.get_saved_qmx_opts()
+        return bool(opts.get("quiet_enabled", True)) and qmx_redbag.in_quiet_hours()
+
+    def _run_qmx_phase(self, uid, rid, mk_deferred=None):
+        import qmx_redbag
+        import random
+        opts = botmod.get_saved_qmx_opts()
+        quiet_on = bool(opts.get("quiet_enabled", True))
+        if quiet_on and qmx_redbag.in_quiet_hours():
+            # 命中静默时段：先立刻发魔法骑士推送并附静默提示
+            if mk_deferred:
+                import notifier
+                seg_desp = f"{mk_deferred['desp']}\n\n> {QMX_QUIET_PUSH_NOTE}"
+                try:
+                    notifier.send_wechat(mk_deferred["title"], seg_desp, options={"short": (mk_deferred.get("short") or "")[:60]}, log_fn=botmod.log, event="complete")
+                except Exception as e:
+                    self._log(f"[推送] 分段发送异常：{e}", "warn")
+                mk_deferred = None
+
+            rem_base = qmx_redbag.seconds_until_quiet_end()
+            jitter = random.randint(0, 180)
+            wait_sec = max(1, rem_base + jitter)
+            target_dt = datetime.datetime.now() + datetime.timedelta(seconds=wait_sec)
+            self._log(f"[全明星推荐] 当前处于静默时段（00:30~10:00），已释放浏览器并进入等待（预计 {target_dt.strftime('%H:%M:%S')} 启动，含随机抖动 {jitter}s）", "dim")
+            end_mono = time.monotonic() + wait_sec
+            while not self._stop_event.is_set() and not self._qmx_stop_event.is_set():
+                rem = max(0, int(end_mono - time.monotonic()))
+                if rem <= 0:
+                    break
+                hh, mm, ss = rem // 3600, (rem % 3600) // 60, rem % 60
+                self._sync_task_status(
+                    "resting",
+                    f"夜间休眠 · 预计 10:00 启动全明星（{hh:02d}:{mm:02d}:{ss:02d}）",
+                    active_task="qmx_waiting",
+                    pending_task="qmx",
+                    rest_ratio=max(0.0, min(1.0, (wait_sec - rem) / max(1, wait_sec))),
+                )
+                self._qmx_stop_event.wait(1.0)
+            if self._stop_event.is_set() or self._qmx_stop_event.is_set():
+                self._log("[全明星推荐] 静默等待已手动停止", "sys")
+                return None
+
+        ck = botmod.get_saved_douyu_cookie(uid) if uid else ""
+        if not ck or "acf_uid=" not in ck:
+            self._log("[全明星推荐] 缺少斗鱼登录态 Cookie，跳过", "warn")
+            return None
+
+        self._qmx_running = True
+        self._sync_task_status("running", "全明星推荐运行中", active_task="qmx", pending_task="")
+        try:
+            def _on_hud(h):
+                self._qmx_hud = dict(h or {})
+                self._emit_ui({"qmx_hud": dict(self._qmx_hud)})
+
+            res = qmx_redbag.run_qmx_session(
+                ck,
+                state=botmod.get_saved_qmx_state(uid),
+                save_state_fn=lambda s: (botmod.save_qmx_state(uid, s), self._emit_ui({"qmx_state": self.get_qmx_state()})),
+                opts=opts,
+                anchor_rid=rid,
+                stop_event=self._qmx_stop_event,
+                log_fn=lambda msg, kind="info": self._log(msg, kind),
+                on_hud_fn=_on_hud,
+            )
+            self._emit_ui({"qmx_state": self.get_qmx_state()})
+            if not self._qmx_stop_event.is_set() and not self._stop_event.is_set():
+                self._send_merged_or_qmx_push(res, mk_deferred=mk_deferred)
+            return res
+        except Exception as e:
+            self._log(f"[星荐红包] 执行异常：{e}", "warn")
+            return None
+        finally:
+            self._qmx_running = False
+            self._qmx_hud = {"active": False, "rid": "", "wait_sec": 0, "ok": 0, "max_success": int(opts.get("max_success") or 20), "phase": "idle"}
+            self._emit_ui({"qmx_hud": dict(self._qmx_hud)})
+
+    def stop_qmx(self):
+        self._serial_cancelled = True
+        self._qmx_stop_event.set()
+        self._log("[系统] 正在停止全明星推荐任务…", "warn")
         return {"ok": True}
 
-    def _verify_and_run_worker(self, rid, used_default_rid, rounds, round_mode, gap_min, gap_max, play_min, play_max, rest_min, rest_max):
-        ok, detail = botmod.verify_room(rid)
-        if not ok:
-            self.running = False
-            self._run_start_ts = None
-            self._last_hud_state["status"] = "error"
-            self._last_hud_state["statusText"] = "核验失败"
-            self._emit_ui({
-                "status": json.loads(json.dumps(self._last_hud_state)),
-                "dialog": {"title": "房间号核验失败", "message": detail},
-            })
-            self._log("[核验失败] %s" % detail, "warn")
-            return
+    def start_bot(self, round_mode, custom_count):
+        with self._start_lock:
+            if self.running or self._active_task or self._qmx_running:
+                return {"ok": False, "title": "提示", "message": "挂机或全明星推荐任务已在运行中"}
+            run_mk = botmod.get_saved_run_magic_knight()
+            run_qmx = botmod.get_saved_run_qmx()
+            if not run_mk and not run_qmx:
+                return {"ok": False, "title": "未选择活动", "message": "请至少勾选「魔法骑士」或「全明星推荐」中的一项后再开始挂机。"}
+            if not botmod.CHROME:
+                return {
+                    "ok": False,
+                    "title": "缺少浏览器",
+                    "message": "未检测到 Chrome/Edge。\n请先安装 Google Chrome，或设置环境变量 CHROME_PATH 指向 chrome.exe",
+                }
+            if not botmod.has_login():
+                self._log("[拦截] 未检测到斗鱼登录态，请先点击右上角「登录斗鱼」完成登录", "warn")
+                return {"ok": False, "title": "未登录", "message": "当前尚未登录斗鱼账号，请先点击右上角完成登录后再开始挂机！"}
+            self._reset_schedule_lock()
 
-        if not used_default_rid:
-            botmod.save_rid(str(rid))
-
-        c_mode = botmod.get_saved_combat_mode()
-        god_on = (c_mode == "god")
-        limit_dmg = (c_mode == "limit_dmg")
-        g_strat = botmod.get_saved_global_strategy()
-        s_strat = botmod.get_saved_skill_strategy()
-        h_strat = botmod.get_saved_hero_strategy()
-        if g_strat == "default":
-            s_strat, h_strat = "default", "default"
-        elif g_strat == "weekly_perm_optimal":
-            s_strat, h_strat = "weekly_perm_optimal", "achievement_priority"
-
-        mode_txt = "无敌 开" if god_on else "限伤 开"
-        gap_txt = "立即开下一把" if gap_max <= 0 else "随机 %g~%g 分钟" % (gap_min, gap_max)
-        room_info = ("（%s）" % detail) if detail else ""
-        rounds_txt = ("%d 局（自定义）" % rounds) if round_mode == "custom" else "耗尽体力（不限局数）"
-        self._log("[系统] 直播间核验通过：%d%s" % (rid, room_info), "win")
-        self._log(
-            "[系统] 开始挂机：房间 %d，局数 %s，模式 %s，间隔 %s，防沉迷 %g~%g分/休%g~%g分"
-            % (rid, rounds_txt, mode_txt, gap_txt, play_min, play_max, rest_min, rest_max),
-            "sys",
-        )
-        self._last_hud_state["statusText"] = "运行中"
-        self._emit_ui({"status": json.loads(json.dumps(self._last_hud_state))})
-
-        try:
-            botmod.MagicKnightBot._kill_stale_chrome()
-            self.bot = botmod.MagicKnightBot(
-                rid=rid,
-                rounds=rounds,
-                headless=botmod.get_saved_headless_mode(),
-                god=god_on,
-                gap_min=gap_min,
-                gap_max=gap_max,
-                play_min=play_min,
-                play_max=play_max,
-                rest_min=rest_min,
-                rest_max=rest_max,
-                limit_dmg=limit_dmg,
-                skill_strategy=s_strat,
-                hero_strategy=h_strat,
-                global_strategy=g_strat,
-                auto_claim_daily=botmod.get_saved_auto_claim_daily(),
-                auto_claim_week_ach=botmod.get_saved_auto_claim_week_ach(),
-                auto_claim_perm_ach=botmod.get_saved_auto_claim_perm_ach(),
-                round_mode=round_mode,
-                stamp_limit_enabled=botmod.get_saved_stamp_limit_enabled(),
-                stamp_limit_threshold=botmod.get_saved_stamp_limit_threshold(),
+            q_st = self.get_qmx_state()
+            qmx_done = bool(q_st.get("limit_hit") or int(q_st.get("ok") or 0) >= int(q_st.get("max_success") or 20) or int(q_st.get("switches") or 0) >= int(q_st.get("max_switches") or 15))
+            mk_done = bool(self._mk_exhausted_today() and round_mode != "custom")
+            priority = botmod.get_saved_run_priority()
+            queue_tasks = decide_serial_order(
+                run_mk, run_qmx, priority=priority,
+                qmx_quiet=self._is_qmx_quiet_now(),
+                mk_done=mk_done, qmx_done=qmx_done,
             )
-            self.bot.run()
-        except Exception as e:
-            self._log("[挂机运行异常] %r" % e, "err")
-            self._log_debug(traceback.format_exc(), "err")
-            self._emit_ui({"dialog": {"title": "挂机运行异常", "message": str(e)}})
+            if not queue_tasks:
+                return {"ok": False, "title": "今日已完成", "message": "所选活动今日均已完成或达到上限。"}
+
+            raw_rid = botmod.get_saved_rid()
+            used_default_rid = False
+            if not raw_rid:
+                rid = botmod.DEFAULT_RID
+                used_default_rid = True
+            else:
+                rid = int(raw_rid)
+
+            if round_mode == "custom":
+                rounds = max(1, int(custom_count or 1))
+                botmod.save_custom_rounds(rounds)
+            else:
+                rounds = 0
+            botmod.save_round_mode(round_mode)
+
+            def _pair(lo, hi, d_lo, d_hi):
+                try:
+                    lo_f = max(0.0, float(lo))
+                    hi_f = max(0.0, float(hi))
+                except Exception:
+                    return d_lo, d_hi
+                if hi_f <= 0 and lo_f > 0:
+                    hi_f = lo_f
+                if lo_f > hi_f:
+                    lo_f, hi_f = hi_f, lo_f
+                return lo_f, hi_f
+
+            g_lo, g_hi = botmod.get_saved_gap()
+            p_lo, p_hi = botmod.get_saved_play_duration()
+            r_lo, r_hi = botmod.get_saved_rest_duration()
+            gap_min, gap_max = _pair(g_lo, g_hi, botmod.DEFAULT_GAP_MIN, botmod.DEFAULT_GAP_MAX)
+            play_min, play_max = _pair(p_lo, p_hi, botmod.DEFAULT_PLAY_MIN, botmod.DEFAULT_PLAY_MAX)
+            rest_min, rest_max = _pair(r_lo, r_hi, botmod.DEFAULT_REST_MIN, botmod.DEFAULT_REST_MAX)
+
+            self.running = True
+            self._serial_cancelled = False
+            self._qmx_stop_event.clear()
+            self._deferred_mk_notify = None
+            self._active_rounds_total = rounds
+            self._active_round_idx = 0
+            self._stop_after_requested = False
+            self._run_start_ts = time.time()
+            self._rest_status_override = ""
+            first_task = queue_tasks[0]
+            pending_task = queue_tasks[1] if len(queue_tasks) > 1 else ""
+            self._active_task = first_task
+            self._pending_task = pending_task
+            self._last_hud_state = {
+                "status": "running",
+                "statusText": "核验中" if first_task == "magic_knight" else "全明星推荐运行中",
+                "activeTask": first_task,
+                "pendingTask": pending_task,
+                "roundIdx": 0,
+                "roundsTotal": rounds,
+                "stopAfterRequested": False,
+                "elapsedSec": 0,
+                "restRatio": 0.0,
+                "mkExhausted": self._mk_exhausted_today(),
+                "hud": {"active": False, "remaining": "--:--", "kills": "0", "coins": "0", "hp": "0", "maxHp": 0},
+            }
+            self._emit_ui({"status": json.loads(json.dumps(self._last_hud_state))})
+
+            if used_default_rid and first_task == "magic_knight":
+                self._log("[系统] 房间号未设置，已使用默认房间号 %d" % rid, "sys")
+
+            threading.Thread(
+                target=self._run_serial_worker,
+                args=(queue_tasks, rid, used_default_rid, rounds, round_mode, gap_min, gap_max, play_min, play_max, rest_min, rest_max),
+                daemon=True,
+            ).start()
+            return {"ok": True}
+
+    def _run_serial_worker(self, queue_tasks, rid, used_default_rid, rounds, round_mode, gap_min, gap_max, play_min, play_max, rest_min, rest_max):
+        st_acc = botmod.get_current_account_stats() or {}
+        uid = str(st_acc.get("uid") or "").strip()
+        if uid == "default":
+            uid = ""
+        has_qmx_after_mk = ("magic_knight" in queue_tasks and "qmx" in queue_tasks and queue_tasks.index("magic_knight") < queue_tasks.index("qmx"))
+        try:
+            for idx, task in enumerate(queue_tasks):
+                if self._stop_event.is_set() or self._serial_cancelled:
+                    break
+                next_task = queue_tasks[idx + 1] if (idx + 1 < len(queue_tasks)) else ""
+                self._pending_task = next_task
+                if task == "qmx":
+                    self._run_qmx_phase(uid, rid, mk_deferred=self._deferred_mk_notify)
+                    self._deferred_mk_notify = None
+                    continue
+
+                # task == "magic_knight"
+                self._active_task = "magic_knight"
+                self._sync_task_status("running", "核验中", active_task="magic_knight", pending_task=next_task)
+                self._log("[系统] 正在核验直播间 %d 是否存在…" % rid, "sys")
+                ok, detail = botmod.verify_room(rid)
+                if not ok:
+                    self._log("[核验失败] %s" % detail, "warn")
+                    self._emit_ui({"dialog": {"title": "房间号核验失败", "message": detail}})
+                    continue
+                if not used_default_rid:
+                    botmod.save_rid(str(rid))
+
+                c_mode = botmod.get_saved_combat_mode()
+                god_on = (c_mode == "god")
+                limit_dmg = (c_mode == "limit_dmg")
+                g_strat = botmod.get_saved_global_strategy()
+                s_strat = botmod.get_saved_skill_strategy()
+                h_strat = botmod.get_saved_hero_strategy()
+                if g_strat == "default":
+                    s_strat, h_strat = "default", "default"
+                elif g_strat == "weekly_perm_optimal":
+                    s_strat, h_strat = "weekly_perm_optimal", "achievement_priority"
+                mode_txt = "无敌 开" if god_on else "限伤 开"
+                gap_txt = "立即开下一把" if gap_max <= 0 else "随机 %g~%g 分钟" % (gap_min, gap_max)
+                room_info = ("（%s）" % detail) if detail else ""
+                rounds_txt = ("%d 局（自定义）" % rounds) if round_mode == "custom" else "耗尽体力（不限局数）"
+                self._log("[系统] 直播间核验通过：%d%s" % (rid, room_info), "win")
+                self._log("[系统] 开始挂机：房间 %d，局数 %s，模式 %s，间隔 %s，防沉迷 %g~%g分/休%g~%g分" % (rid, rounds_txt, mode_txt, gap_txt, play_min, play_max, rest_min, rest_max), "sys")
+                self._sync_task_status("running", "运行中", active_task="magic_knight", pending_task=next_task)
+
+                def _hook(title, desp, event, short):
+                    if has_qmx_after_mk and event == "complete" and not self._serial_cancelled:
+                        self._deferred_mk_notify = {"title": title, "desp": desp, "short": short}
+                        return True
+                    return False
+
+                try:
+                    botmod.MagicKnightBot._kill_stale_chrome()
+                    self.bot = botmod.MagicKnightBot(
+                        rid=rid, rounds=rounds, headless=botmod.get_saved_headless_mode(),
+                        god=god_on, gap_min=gap_min, gap_max=gap_max,
+                        play_min=play_min, play_max=play_max, rest_min=rest_min, rest_max=rest_max,
+                        limit_dmg=limit_dmg, skill_strategy=s_strat, hero_strategy=h_strat,
+                        global_strategy=g_strat,
+                        auto_claim_daily=botmod.get_saved_auto_claim_daily(),
+                        auto_claim_week_ach=botmod.get_saved_auto_claim_week_ach(),
+                        auto_claim_perm_ach=botmod.get_saved_auto_claim_perm_ach(),
+                        round_mode=round_mode,
+                        stamp_limit_enabled=botmod.get_saved_stamp_limit_enabled(),
+                        stamp_limit_threshold=botmod.get_saved_stamp_limit_threshold(),
+                        on_notify_hook=_hook,
+                    )
+                    self.bot.run()
+                    if getattr(self.bot, "free_left", None) == 0 and round_mode != "custom":
+                        self._mk_exhausted_date = botmod._today_str()
+                except Exception as e:
+                    self._log("[挂机运行异常] %r" % e, "err")
+                    self._log_debug(traceback.format_exc(), "err")
+                    self._emit_ui({"dialog": {"title": "挂机运行异常", "message": str(e)}})
+                finally:
+                    self.bot = None
         finally:
+            if self._deferred_mk_notify:
+                # 若串行提前被取消或全明星未跑，补发已暂存的魔法骑士推送
+                import notifier
+                try:
+                    notifier.send_wechat(
+                        self._deferred_mk_notify["title"],
+                        self._deferred_mk_notify["desp"],
+                        options={"short": (self._deferred_mk_notify.get("short") or "")[:60]},
+                        log_fn=botmod.log,
+                        event="complete",
+                    )
+                except Exception:
+                    pass
+                self._deferred_mk_notify = None
             self.running = False
             self.bot = None
             self._run_start_ts = None
             self._active_round_idx = 0
             self._stop_after_requested = False
             self._rest_status_override = ""
+            self._active_task = ""
+            self._pending_task = ""
             self._last_hud_state = {
                 "status": "idle",
                 "statusText": "未运行",
+                "activeTask": "",
+                "pendingTask": "",
                 "roundIdx": 0,
                 "roundsTotal": 0,
                 "stopAfterRequested": False,
                 "elapsedSec": 0,
                 "restRatio": 0.0,
+                "mkExhausted": self._mk_exhausted_today(),
                 "hud": {"active": False, "remaining": "--:--", "kills": "0", "coins": "0", "hp": "0", "maxHp": 0},
             }
             self._log("[系统] 已停止", "sys")
@@ -743,6 +1165,8 @@ class AppController:
             self._emit_ui(ev)
 
     def stop_after_match(self):
+        self._serial_cancelled = True
+        self._qmx_stop_event.set()
         if self._qr_session is not None:
             try:
                 self._qr_session.cancel()
@@ -752,10 +1176,12 @@ class AppController:
             self._stop_after_requested = True
             self._last_hud_state["stopAfterRequested"] = True
             self.bot.request_stop_after_round()
-            self._log("[系统] 已预约「本局完成后停止」：若正在对局中将打完并结算后退出，局间等待/休息时将立即退出", "sys")
+            self._log("[系统] 已预约「本局完成后停止」：本局结束后将终止整个串行队列", "sys")
         return {"ok": True}
 
     def force_stop(self):
+        self._serial_cancelled = True
+        self._qmx_stop_event.set()
         if self._qr_session is not None:
             try:
                 self._qr_session.cancel()
@@ -1064,11 +1490,86 @@ class AppController:
             "signing": bool(getattr(self, "_signing", False)),
         }
 
+    def get_qmx_state(self):
+        import qmx_redbag
+        st = botmod.get_current_account_stats() or {}
+        uid = str(st.get("uid") or "").strip()
+        if uid == "default":
+            uid = ""
+        raw = botmod.get_saved_qmx_state(uid) if uid else {}
+        norm = qmx_redbag.normalize_state(raw)
+        opts = botmod.get_saved_qmx_opts()
+        return {
+            "ok": int(norm.get("ok") or 0),
+            "max_success": int(opts.get("max_success") or qmx_redbag.DEFAULT_MAX_SUCCESS),
+            "coins": int(norm.get("coins") or 0),
+            "sticks": int(norm.get("sticks") or 0),
+            "switches": int(norm.get("switches") or 0),
+            "max_switches": int(opts.get("max_switches") or qmx_redbag.DEFAULT_MAX_SWITCHES),
+            "running": bool(getattr(self, "_qmx_running", False)),
+            "limit_hit": bool(norm.get("limit_hit")),
+        }
+
+    def _check_auto_qmx(self):
+        """后台低频检查并串行触发星荐红包（绝不与魔法骑士挂机或登录并发）。"""
+        if not botmod.get_saved_qmx_enabled():
+            return
+        mono = time.monotonic()
+        if (mono - getattr(self, "_qmx_last_check_ts", 0.0)) < 600.0:
+            return
+        self._qmx_last_check_ts = mono
+        with self._start_lock:
+            if self.running or self.logging_in or getattr(self, "_qmx_running", False) or getattr(self, "_active_task", ""):
+                return
+            if not botmod.CHROME or not botmod.has_login():
+                return
+            st = botmod.get_current_account_stats() or {}
+            uid = str(st.get("uid") or "").strip()
+            if not uid or uid == "default":
+                return
+            ck = botmod.get_saved_douyu_cookie(uid)
+            if not ck or "acf_uid=" not in ck:
+                return
+            self._qmx_running = True
+            self._active_task = "qmx"
+            self._qmx_stop_event.clear()
+
+        def _worker():
+            import qmx_redbag
+            try:
+                raw_rid = botmod.get_saved_rid()
+                rid = int(raw_rid) if (raw_rid and raw_rid.isdigit() and int(raw_rid) > 0) else botmod.DEFAULT_RID
+                res = qmx_redbag.run_qmx_session(
+                    ck,
+                    state=botmod.get_saved_qmx_state(uid),
+                    save_state_fn=lambda s: (botmod.save_qmx_state(uid, s), self._emit_ui({"qmx_state": self.get_qmx_state()})),
+                    opts=botmod.get_saved_qmx_opts(),
+                    anchor_rid=rid,
+                    stop_event=self._qmx_stop_event,
+                    log_fn=lambda msg, kind="info": self._log(msg, kind),
+                )
+                self._emit_ui({"qmx_state": self.get_qmx_state()})
+                return res
+            except Exception as e:
+                self._log(f"[星荐红包] 执行异常：{e}", "warn")
+            finally:
+                with self._start_lock:
+                    self._qmx_running = False
+                    if self._active_task == "qmx" and not self.running:
+                        self._active_task = ""
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def shutdown(self):
         self._stop_event.set()
         if self._stamp_timer is not None:
             try:
                 self._stamp_timer.cancel()
+            except Exception:
+                pass
+        if self._update_timer is not None:
+            try:
+                self._update_timer.cancel()
             except Exception:
                 pass
         if self._qr_session is not None:
@@ -1100,6 +1601,17 @@ class BridgeAPI:
             "data_dir": botmod.DATA_DIR,
             "schedule_done_today": bool(getattr(self._ctrl, "_schedule_done_date", None) == botmod._today_str()),
             "sign_state": self._ctrl.get_sign_state(),
+            "qmx_state": self._ctrl.get_qmx_state(),
+            "qmx_hud": dict(self._ctrl._qmx_hud),
+            "mk_exhausted_today": self._ctrl._mk_exhausted_today(),
+            "show_welcome": should_show_welcome(
+                bool(getattr(sys, "frozen", False)),
+                botmod.get_saved_last_seen_version(),
+                botmod.APP_VERSION,
+                force_env=(os.environ.get("MKB_FORCE_WELCOME") == "1"),
+                web_mode=bool(getattr(self._ctrl, "web_mode", False)),
+            ),
+            "update_info": dict(self._ctrl._update_info),
             "summary_logs": list(self._ctrl.summary_logs),
             "debug_logs": list(self._ctrl.debug_logs),
         }
@@ -1107,12 +1619,29 @@ class BridgeAPI:
     def start_bot(self, match_mode, custom_count): return self._ctrl.start_bot(match_mode, custom_count)
     def stop_after_match(self): return self._ctrl.stop_after_match()
     def force_stop(self): return self._ctrl.force_stop()
+    def stop_qmx(self): return self._ctrl.stop_qmx()
+    def save_run_selection(self, run_mk, run_qmx):
+        botmod.save_run_magic_knight(bool(run_mk))
+        botmod.save_run_qmx(bool(run_qmx))
+        return {"ok": True, "run_magic_knight": bool(run_mk), "run_qmx": bool(run_qmx)}
     def skip_rest(self): return self._ctrl.skip_rest()
     def preview_claimable_rewards(self, kind): return self._ctrl.preview_claimable_rewards(kind)
     def claim_daily_tasks(self): return self._ctrl.claim_daily_tasks()
     def claim_achievements(self): return self._ctrl.claim_achievements()
     def run_daily_sign(self, opts=None, allow_follow=None): return self._ctrl.run_daily_sign_async(opts=opts, allow_follow=allow_follow, auto=False)
     def get_sign_state(self): return self._ctrl.get_sign_state()
+    def get_qmx_state(self): return self._ctrl.get_qmx_state()
+    def check_for_update(self): return self._ctrl.check_update_async(manual=True)
+    def ack_welcome(self):
+        botmod.save_last_seen_version(botmod.APP_VERSION)
+        return {"ok": True, "version": botmod.APP_VERSION}
+    def open_github_repo(self):
+        import webbrowser
+        try:
+            webbrowser.open(GITHUB_REPO_URL)
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "message": str(e)}
     def trigger_douyu_login(self): return self._ctrl.trigger_login()
     def get_qr_login_state(self): return self._ctrl.get_qr_login_state()
     def refresh_qr_login(self): return self._ctrl.refresh_qr_login()
@@ -1153,7 +1682,17 @@ class BridgeAPI:
                 lo_f, hi_f = hi_f, lo_f
             return lo_f, hi_f
 
-        rid_s = str(cfg.get("rid") or "").strip()
+        rid_raw = str(cfg.get("rid") or "").strip()
+        rid_resolved_note = ""
+        if rid_raw:
+            rid_s, rid_err = botmod.resolve_room_id(rid_raw)
+            if rid_err or not rid_s:
+                return {"ok": False, "title": "房间号无效", "message": rid_err or "无法识别该直播间号"}
+            if not rid_raw.isdigit():
+                tok, _ = botmod.extract_room_token(rid_raw)
+                rid_resolved_note = f"已解析靓号 {tok} → {rid_s}"
+        else:
+            rid_s = ""
         g_lo, g_hi = _norm_pair(cfg.get("gap_min"), cfg.get("gap_max"), botmod.DEFAULT_GAP_MIN, botmod.DEFAULT_GAP_MAX)
         p_lo, p_hi = _norm_pair(cfg.get("play_min"), cfg.get("play_max"), botmod.DEFAULT_PLAY_MIN, botmod.DEFAULT_PLAY_MAX)
         r_lo, r_hi = _norm_pair(cfg.get("rest_min"), cfg.get("rest_max"), botmod.DEFAULT_REST_MIN, botmod.DEFAULT_REST_MAX)
@@ -1162,6 +1701,21 @@ class BridgeAPI:
             th_val = max(0, int(th_f)) if math.isfinite(th_f) else botmod.DEFAULT_STAMP_LIMIT_THRESHOLD
         except Exception:
             th_val = botmod.DEFAULT_STAMP_LIMIT_THRESHOLD
+
+        raw_qmx_opts = cfg.get("qmx_opts") if isinstance(cfg.get("qmx_opts"), dict) else {}
+        def _clamp_int(val, lo, hi, default):
+            try:
+                v = float(val)
+                return max(lo, min(hi, int(v))) if math.isfinite(v) else default
+            except Exception:
+                return default
+        norm_qmx_opts = {
+            "max_wait_sec": _clamp_int(raw_qmx_opts.get("max_wait_sec", botmod.DEFAULT_QMX_OPTS["max_wait_sec"]), 30, 600, botmod.DEFAULT_QMX_OPTS["max_wait_sec"]),
+            "max_success": _clamp_int(raw_qmx_opts.get("max_success", botmod.DEFAULT_QMX_OPTS["max_success"]), 1, 100, botmod.DEFAULT_QMX_OPTS["max_success"]),
+            "max_switches": _clamp_int(raw_qmx_opts.get("max_switches", botmod.DEFAULT_QMX_OPTS["max_switches"]), 1, 100, botmod.DEFAULT_QMX_OPTS["max_switches"]),
+            "prefer_big_reward": bool(raw_qmx_opts.get("prefer_big_reward", botmod.DEFAULT_QMX_OPTS["prefer_big_reward"])),
+            "quiet_enabled": bool(raw_qmx_opts.get("quiet_enabled", botmod.DEFAULT_QMX_OPTS["quiet_enabled"])),
+        }
 
         cm = cfg.get("combat_mode", botmod.DEFAULT_COMBAT_MODE)
         gs = cfg.get("global_strategy", botmod.DEFAULT_GLOBAL_STRATEGY)
@@ -1200,11 +1754,16 @@ class BridgeAPI:
             "sign_enabled": bool(cfg.get("sign_enabled", botmod.DEFAULT_SIGN_ENABLED)),
             "sign_opts": cfg.get("sign_opts") if isinstance(cfg.get("sign_opts"), dict) else dict(botmod.DEFAULT_SIGN_OPTS),
             "sign_star_allow_follow": bool(cfg.get("sign_star_allow_follow", botmod.DEFAULT_SIGN_STAR_ALLOW_FOLLOW)),
+            "qmx_enabled": bool(cfg.get("qmx_enabled", botmod.DEFAULT_QMX_ENABLED)),
+            "qmx_opts": norm_qmx_opts,
+            "run_magic_knight": bool(cfg.get("run_magic_knight", botmod.DEFAULT_RUN_MAGIC_KNIGHT)),
+            "run_qmx": bool(cfg.get("run_qmx", botmod.DEFAULT_RUN_QMX)),
+            "run_priority": cfg.get("run_priority") if cfg.get("run_priority") in ("magic_knight", "qmx") else botmod.DEFAULT_RUN_PRIORITY,
         })
 
         _, warn = self._ctrl.get_stamp_info()
-        self._ctrl._log("[系统] 设置已保存", "sys")
-        return {"ok": True, "config": self._ctrl.get_config_dict(), "stamp_warn": warn}
+        self._ctrl._log("[系统] 设置已保存" + (f"（{rid_resolved_note}）" if rid_resolved_note else ""), "sys")
+        return {"ok": True, "config": self._ctrl.get_config_dict(), "stamp_warn": warn, "toast": rid_resolved_note or ""}
 
     def reset_default_config(self):
         return self.save_config({
@@ -1226,6 +1785,11 @@ class BridgeAPI:
             "notify_on_error": botmod.DEFAULT_NOTIFY_ON_ERROR, "auto_schedule_enabled": botmod.DEFAULT_AUTO_SCHEDULE_ENABLED,
             "sign_enabled": botmod.DEFAULT_SIGN_ENABLED, "sign_opts": dict(botmod.DEFAULT_SIGN_OPTS),
             "sign_star_allow_follow": botmod.DEFAULT_SIGN_STAR_ALLOW_FOLLOW,
+            "qmx_enabled": botmod.DEFAULT_QMX_ENABLED,
+            "qmx_opts": dict(botmod.DEFAULT_QMX_OPTS),
+            "run_magic_knight": botmod.DEFAULT_RUN_MAGIC_KNIGHT,
+            "run_qmx": botmod.DEFAULT_RUN_QMX,
+            "run_priority": botmod.DEFAULT_RUN_PRIORITY,
         })
 
     def test_push_notification(self, sendkey="", provider=None, qmsg_key="", qmsg_group="",

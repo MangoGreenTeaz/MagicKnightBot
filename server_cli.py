@@ -332,8 +332,11 @@ def build_parser():
     mode.add_argument("--preview-claim", choices=["daily", "ach"], help="只读预览可领取的每日任务或成就奖励")
     mode.add_argument("--claim", choices=["daily", "ach"], help="预览并确认领取每日任务或成就奖励")
     mode.add_argument("--login-qr", action="store_true", help="无头服务器扫码登录（截图保存至 logs/login_qr.png）")
-    mode.add_argument("--sign", action="store_true", help="执行一次斗鱼 6 大每日签到任务（纯 HTTP）")
+    mode.add_argument("--sign", action="store_true", help="执行一次斗鱼 7 大每日签到/领经验任务（纯 HTTP）")
+    mode.add_argument("--qmx", action="store_true", help="执行一轮全明星推荐极轻量红包领取（默认单实例串行）")
     mode.add_argument("--web", action="store_true", help="启动 HTTP Web 控制台（复用 web/ 前端，支持公网账号密码认证）")
+
+    ap.add_argument("--qmx-limit", type=int, default=0, help="--qmx 本轮最多领取个数（0=按日上限剩余额度）")
 
     ap.add_argument("--host", default="0.0.0.0", help="--web 监听地址（默认 0.0.0.0）")
     ap.add_argument("--port", type=int, default=8765, help="--web 监听端口（默认 8765）")
@@ -393,6 +396,24 @@ def main(argv=None):
             log_fn=lambda msg, _k="info": print(msg, flush=True),
         )
         print(res.get("message") or "", flush=True)
+        return 0 if res.get("ok") else 1
+    if args.qmx:
+        import qmx_redbag
+        st = botmod.get_current_account_stats() or {}
+        uid = str(st.get("uid") or "").strip()
+        if uid == "default":
+            uid = ""
+        ck = botmod.get_saved_douyu_cookie(uid or None)
+        rid = args.rid if args.rid else int(botmod.get_saved_rid() or botmod.DEFAULT_RID)
+        res = qmx_redbag.run_qmx_session(
+            ck,
+            state=botmod.get_saved_qmx_state(uid) if uid else {},
+            save_state_fn=(lambda s: botmod.save_qmx_state(uid, s)) if uid else None,
+            anchor_rid=rid,
+            max_claims_this_run=int(args.qmx_limit) if args.qmx_limit and args.qmx_limit > 0 else None,
+            stop_event=_STOP_EVENT,
+            log_fn=lambda msg, _k="info": print(msg, flush=True),
+        )
         return 0 if res.get("ok") else 1
     if args.web:
         import web_server
