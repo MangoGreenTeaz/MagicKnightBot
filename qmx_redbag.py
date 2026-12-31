@@ -273,7 +273,8 @@ def pick_best_room(candidates, prefer_big_reward=True, rng=None):
 
 
 def discover_room_candidates(sess, anchor_rid=84452, max_wait_sec=DEFAULT_MAX_WAIT_SEC,
-                             recent_rooms=None, now_ts=None, probe_limit=DEFAULT_PROBE_LIMIT):
+                             recent_rooms=None, now_ts=None, probe_limit=DEFAULT_PROBE_LIMIT,
+                             stop_event=None):
     ts = time.time() if now_ts is None else float(now_ts)
     rec = recent_rooms if isinstance(recent_rooms, dict) else {}
     sq = sess.get_json(SQUARE_URL.format(rid=int(anchor_rid)))
@@ -282,6 +283,8 @@ def discover_room_candidates(sess, anchor_rid=84452, max_wait_sec=DEFAULT_MAX_WA
     seen = set()
     probed = 0
     for it in (items or []):
+        if stop_event is not None and stop_event.is_set():
+            break
         if probed >= int(probe_limit):
             break
         rid = str((it or {}).get("rid") or (it or {}).get("rId") or "").strip()
@@ -305,7 +308,11 @@ def discover_room_candidates(sess, anchor_rid=84452, max_wait_sec=DEFAULT_MAX_WA
                 "coins": best["coins"],
                 "other": best["other"],
             })
-        time.sleep(0.12)
+        if stop_event is not None:
+            if stop_event.wait(0.12):
+                break
+        else:
+            time.sleep(0.12)
     return out
 
 
@@ -330,8 +337,10 @@ def _snatch_via_page_or_http(page, sess, rid, bag_id, code):
             )
             if isinstance(res, dict):
                 raw_err = res.get("error")
+                raw_msg = str(res.get("msg") or res.get("message") or "")
                 is_http_err = isinstance(raw_err, str) and raw_err.lower() in ("forbidden", "unauthorized", "bad request")
-                if not is_http_err:
+                is_not_login = ("请登录" in raw_msg) or ("未登录" in raw_msg)
+                if not is_http_err and not is_not_login:
                     return res, "page_fetch"
         except Exception:
             pass
@@ -490,6 +499,7 @@ def run_qmx_session(cookie_header, *, state=None, save_state_fn=None, opts=None,
             cands = discover_room_candidates(
                 sess, anchor_rid=anchor_rid, max_wait_sec=max_wait_sec,
                 recent_rooms=st["recent_rooms"],
+                stop_event=stop_event,
             )
             chosen = pick_best_room(cands, prefer_big_reward=prefer_big)
             if not chosen:

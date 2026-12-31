@@ -263,6 +263,7 @@ class AppController:
         self._sign_last_check_ts = 0.0
         self._sign_sched_state = {}
         self._qmx_last_check_ts = 0.0
+        self._last_qmx_slot = None
         self._qmx_running = False
         self._start_lock = threading.Lock()
         self._qmx_stop_event = threading.Event()
@@ -937,6 +938,8 @@ class AppController:
 
     def stop_qmx(self):
         self._serial_cancelled = True
+        cur = datetime.datetime.now()
+        self._last_qmx_slot = (cur.strftime("%Y-%m-%d"), cur.hour)
         self._qmx_stop_event.set()
         self._log("[系统] 正在停止全明星推荐任务…", "warn")
         return {"ok": True}
@@ -1184,6 +1187,8 @@ class AppController:
 
     def force_stop(self):
         self._serial_cancelled = True
+        cur = datetime.datetime.now()
+        self._last_qmx_slot = (cur.strftime("%Y-%m-%d"), cur.hour)
         self._qmx_stop_event.set()
         if self._qr_session is not None:
             try:
@@ -1513,14 +1518,17 @@ class AppController:
             "limit_hit": bool(norm.get("limit_hit")),
         }
 
-    def _check_auto_qmx(self):
-        """后台低频检查并串行触发星荐红包（绝不与魔法骑士挂机或登录并发）。"""
+    def _check_auto_qmx(self, now=None):
+        """每小时第 05 分（与定时值守对齐）低频检查并串行触发星荐红包（绝不与魔法骑士挂机或登录并发）。"""
         if not botmod.get_saved_qmx_enabled():
             return
-        mono = time.monotonic()
-        if (mono - getattr(self, "_qmx_last_check_ts", 0.0)) < 600.0:
+        cur = now or datetime.datetime.now()
+        if cur.minute != 5:
             return
-        self._qmx_last_check_ts = mono
+        slot = (cur.strftime("%Y-%m-%d"), cur.hour)
+        if slot == getattr(self, "_last_qmx_slot", None):
+            return
+        self._last_qmx_slot = slot
         with self._start_lock:
             if self.running or self.logging_in or getattr(self, "_qmx_running", False) or getattr(self, "_active_task", ""):
                 return
@@ -1536,20 +1544,24 @@ class AppController:
             self._qmx_running = True
             self._active_task = "qmx"
             self._qmx_stop_event.clear()
+            self._sync_task_status("running", "全明星推荐运行中", active_task="qmx")
 
         def _worker():
             import qmx_redbag
+            opts = botmod.get_saved_qmx_opts()
             try:
                 raw_rid = botmod.get_saved_rid()
-                rid = int(raw_rid) if (raw_rid and raw_rid.isdigit() and int(raw_rid) > 0) else botmod.DEFAULT_RID
+                resolved_rid, _err = botmod.resolve_room_id(raw_rid) if raw_rid else (str(botmod.DEFAULT_RID), None)
+                rid = int(resolved_rid) if (resolved_rid and str(resolved_rid).isdigit() and int(resolved_rid) > 0) else botmod.DEFAULT_RID
                 res = qmx_redbag.run_qmx_session(
                     ck,
                     state=botmod.get_saved_qmx_state(uid),
                     save_state_fn=lambda s: (botmod.save_qmx_state(uid, s), self._emit_ui({"qmx_state": self.get_qmx_state()})),
-                    opts=botmod.get_saved_qmx_opts(),
+                    opts=opts,
                     anchor_rid=rid,
                     stop_event=self._qmx_stop_event,
                     log_fn=lambda msg, kind="info": self._log(msg, kind),
+                    on_hud_fn=lambda h: (setattr(self, "_qmx_hud", dict(h)), self._emit_ui({"qmx_hud": dict(h)})),
                 )
                 self._emit_ui({"qmx_state": self.get_qmx_state()})
                 return res
@@ -1560,6 +1572,9 @@ class AppController:
                     self._qmx_running = False
                     if self._active_task == "qmx" and not self.running:
                         self._active_task = ""
+                        self._sync_task_status("idle", "未运行", active_task="")
+                    self._qmx_hud = {"active": False, "rid": "", "wait_sec": 0, "ok": 0, "max_success": int(opts.get("max_success") or 20), "phase": "idle"}
+                    self._emit_ui({"qmx_hud": dict(self._qmx_hud)})
 
         threading.Thread(target=_worker, daemon=True).start()
 

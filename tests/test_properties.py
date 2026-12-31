@@ -2231,6 +2231,65 @@ class TestPropertiesAndInvariants(unittest.TestCase):
                 if orig_wl is not None:
                     os.environ["WAYLAND_DISPLAY"] = orig_wl
 
+    def test_prop_qmx_schedule_05_and_not_login_fallback(self):
+        """回归测试：QMX page_fetch 请登录时回退 urllib、扫描响应 stop_event、05 分对齐巡检"""
+        import datetime
+        import threading
+        import qmx_redbag
+        import desktop_app
+
+        class FakePage:
+            def is_closed(self):
+                return False
+
+            def evaluate(self, _js, _arg):
+                return {"error": 1001, "msg": "请登录"}
+
+        class FakeSess:
+            ctn = "abc"
+
+            def __init__(self):
+                self.post_called = 0
+                self.get_called = 0
+
+            def post_json(self, _url, data=None, headers=None):
+                self.post_called += 1
+                return {"error": 0, "data": {"prizeList": []}}
+
+            def get_json(self, _url):
+                self.get_called += 1
+                return {"error": 0, "data": {"redBagList": [{"rid": "1"}, {"rid": "2"}]}}
+
+        sess = FakeSess()
+        res, via = qmx_redbag._snatch_via_page_or_http(FakePage(), sess, "123", "1", "c")
+        self.assertEqual(via, "urllib")
+        self.assertEqual(sess.post_called, 1)
+        self.assertEqual(res.get("error"), 0)
+
+        ev = threading.Event()
+        ev.set()
+        self.assertEqual(qmx_redbag.discover_room_candidates(sess, stop_event=ev), [])
+        # square_list 已返回，但循环第一帧即检测到 stop_event，不继续探房
+        self.assertEqual(sess.get_called, 1)
+
+        ctrl = desktop_app.AppController()
+        try:
+            orig_en = desktop_app.botmod.get_saved_qmx_enabled
+            orig_login = desktop_app.botmod.has_login
+            desktop_app.botmod.get_saved_qmx_enabled = lambda: True
+            desktop_app.botmod.has_login = lambda: False
+            try:
+                ctrl._last_qmx_slot = None
+                ctrl._check_auto_qmx(now=datetime.datetime(2026, 12, 31, 12, 21, 0))
+                self.assertIsNone(ctrl._last_qmx_slot)
+                ctrl._check_auto_qmx(now=datetime.datetime(2026, 12, 31, 13, 5, 0))
+                self.assertEqual(ctrl._last_qmx_slot, ("2026-12-31", 13))
+            finally:
+                desktop_app.botmod.get_saved_qmx_enabled = orig_en
+                desktop_app.botmod.has_login = orig_login
+        finally:
+            ctrl.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()
