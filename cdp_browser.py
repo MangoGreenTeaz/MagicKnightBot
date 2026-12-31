@@ -652,6 +652,8 @@ class CDPManager:
         except OSError:
             pass
 
+        if not headless and sys.platform != "win32" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            headless = True
         cmd = [
             executable_path,
             f"--user-data-dir={user_data_dir}",
@@ -694,7 +696,30 @@ class CDPManager:
             ):
                 if extra not in cmd:
                     cmd.append(extra)
+        # 合并所有 --disable-features，避免后传参数覆盖前者导致低内存优化失效
+        merged_features = []
+        filtered_args = []
         for a in (args or []):
+            if str(a).startswith("--disable-features="):
+                for feat in str(a).split("=", 1)[1].split(","):
+                    ft = feat.strip()
+                    if ft and ft not in merged_features:
+                        merged_features.append(ft)
+            else:
+                filtered_args.append(a)
+        if merged_features:
+            kept_cmd = []
+            for c in cmd:
+                if str(c).startswith("--disable-features="):
+                    for feat in str(c).split("=", 1)[1].split(","):
+                        ft = feat.strip()
+                        if ft and ft not in merged_features:
+                            merged_features.append(ft)
+                else:
+                    kept_cmd.append(c)
+            cmd = kept_cmd
+            cmd.append("--disable-features=" + ",".join(merged_features))
+        for a in filtered_args:
             if a not in cmd:
                 cmd.append(a)
         cmd.append("about:blank")
@@ -706,11 +731,17 @@ class CDPManager:
 
         port = None
         port_box = []
+        err_tail = []
 
         def _watch_stderr():
             try:
                 for raw in proc.stderr:
-                    line = raw.decode("utf-8", errors="ignore")
+                    line = raw.decode("utf-8", errors="ignore").strip()
+                    if not line:
+                        continue
+                    err_tail.append(line)
+                    if len(err_tail) > 6:
+                        del err_tail[0]
                     m = re.search(r"DevTools listening on ws://127\.0\.0\.1:(\d+)/", line)
                     if m:
                         port_box.append(int(m.group(1)))
@@ -718,11 +749,17 @@ class CDPManager:
             except Exception:
                 pass
 
-        threading.Thread(target=_watch_stderr, daemon=True).start()
+        t_err = threading.Thread(target=_watch_stderr, daemon=True)
+        t_err.start()
         deadline = time.monotonic() + float(timeout)
         while time.monotonic() < deadline:
             if proc.poll() is not None:
-                raise RuntimeError(f"Browser exited early (code={proc.returncode})")
+                t_err.join(timeout=0.3)
+                detail = " | ".join(err_tail[-2:]) if err_tail else ""
+                msg = f"Browser exited early (code={proc.returncode})"
+                if detail:
+                    msg += f": {detail[:180]}"
+                raise RuntimeError(msg)
             if port_box:
                 port = port_box[0]
                 break

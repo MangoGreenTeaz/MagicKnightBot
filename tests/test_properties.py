@@ -2182,6 +2182,55 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         self.assertFalse(desktop_app.should_show_welcome(True, "v0.0.9", "v0.0.9", force_env=False, web_mode=False))
         self.assertFalse(desktop_app.should_show_welcome(True, "", "v0.0.9", force_env=True, web_mode=True))
 
+    def test_prop_linux_no_display_forces_headless_and_merges_features(self):
+        """回归测试：Linux 无 DISPLAY 时强制 --headless=new、合并 --disable-features 且提前退出透传 stderr"""
+        import io
+        import tempfile
+        import cdp_browser
+
+        captured = {}
+
+        class FakeProc:
+            def __init__(self, cmd, **kw):
+                captured["cmd"] = list(cmd)
+                self.stderr = io.BytesIO(b"ERROR: Missing X server or $DISPLAY\n")
+                self.returncode = 1
+
+            def poll(self):
+                return 1
+
+        pw = cdp_browser.sync_playwright().start()
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_plat = cdp_browser.sys.platform
+            orig_popen = cdp_browser.subprocess.Popen
+            orig_display = os.environ.pop("DISPLAY", None)
+            orig_wl = os.environ.pop("WAYLAND_DISPLAY", None)
+            try:
+                cdp_browser.sys.platform = "linux"
+                cdp_browser.subprocess.Popen = FakeProc
+                with self.assertRaises(RuntimeError) as cm:
+                    pw.launch_persistent_context(
+                        executable_path="chromium",
+                        user_data_dir=tmp,
+                        headless=False,
+                        args=["--disable-features=CalculateNativeWinOcclusion"],
+                        timeout=3.0,
+                    )
+                self.assertIn("Missing X server", str(cm.exception))
+                cmd = captured["cmd"]
+                self.assertIn("--headless=new", cmd)
+                feat_args = [c for c in cmd if str(c).startswith("--disable-features=")]
+                self.assertEqual(len(feat_args), 1, f"duplicate --disable-features: {feat_args}")
+                self.assertIn("CalculateNativeWinOcclusion", feat_args[0])
+                self.assertIn("Translate", feat_args[0])
+            finally:
+                cdp_browser.sys.platform = orig_plat
+                cdp_browser.subprocess.Popen = orig_popen
+                if orig_display is not None:
+                    os.environ["DISPLAY"] = orig_display
+                if orig_wl is not None:
+                    os.environ["WAYLAND_DISPLAY"] = orig_wl
+
 
 if __name__ == "__main__":
     unittest.main()

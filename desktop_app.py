@@ -1099,8 +1099,11 @@ class AppController:
 
                 try:
                     botmod.MagicKnightBot._kill_stale_chrome()
+                    eff_headless = bool(self.web_mode or botmod.get_saved_headless_mode())
+                    if not eff_headless and sys.platform != "win32" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+                        eff_headless = True
                     self.bot = botmod.MagicKnightBot(
-                        rid=rid, rounds=rounds, headless=botmod.get_saved_headless_mode(),
+                        rid=rid, rounds=rounds, headless=eff_headless,
                         god=god_on, gap_min=gap_min, gap_max=gap_max,
                         play_min=play_min, play_max=play_max, rest_min=rest_min, rest_max=rest_max,
                         limit_dmg=limit_dmg, skill_strategy=s_strat, hero_strategy=h_strat,
