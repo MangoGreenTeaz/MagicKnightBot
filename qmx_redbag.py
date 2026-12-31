@@ -392,6 +392,9 @@ def run_qmx_session(cookie_header, *, state=None, save_state_fn=None, opts=None,
     if int(st["ok"]) >= max_success:
         _log(f"[星荐红包] 今日已完成 {st['ok']}/{max_success} 次，跳过本轮", "dim")
         return {"ok": True, "skipped": True, "reason": "max_success", "state": st}
+    if int(st["switches"]) >= max_switches:
+        _log(f"[星荐红包] 今日换房已达上限 ({st['switches']}/{max_switches})，跳过本轮", "dim")
+        return {"ok": True, "skipped": True, "reason": "max_switches", "state": st}
     if not cookie_header or "acf_uid=" not in str(cookie_header):
         _log("[星荐红包] 缺少斗鱼登录态 Cookie，跳过", "warn")
         return {"ok": False, "skipped": True, "reason": "no_cookie", "state": st}

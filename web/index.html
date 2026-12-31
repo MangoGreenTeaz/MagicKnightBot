@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="zh-CN"> <head> <meta charset="UTF-8" /> <meta name="viewport" content="width=device-width, initial-scale=1.0" /> <title>MagicKnightBot</title> <link id="app-favicon" rel="icon" type="image/x-icon" href="/favicon.ico" /> <link rel="stylesheet" href="styles.css" />
-</head> <body> <div class="app-shell"> <header class="app-header"> <div class="header-left"> <span class="app-title">MagicKnightBot</span> <a id="app-version" class="app-version mono" href="https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest" target="_blank" rel="noopener noreferrer" title="当前版本">v0.0.14</a> <a id="github-link" class="github-link" href="https://github.com/MangoGreenTeaz/MagicKnightBot" target="_blank" rel="noopener noreferrer" title="GitHub 项目主页" aria-label="GitHub 项目主页"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.25 3.34.95.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.81 1.18 1.84 1.18 3.1 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .3.21.66.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></a> </div>
+</head> <body> <div class="app-shell"> <header class="app-header"> <div class="header-left"> <span class="app-title">MagicKnightBot</span> <a id="app-version" class="app-version mono" href="https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest" target="_blank" rel="noopener noreferrer" title="当前版本">v0.0.15</a> <a id="github-link" class="github-link" href="https://github.com/MangoGreenTeaz/MagicKnightBot" target="_blank" rel="noopener noreferrer" title="GitHub 项目主页" aria-label="GitHub 项目主页"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.25 3.34.95.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.18-3.1-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.81 1.18 1.84 1.18 3.1 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .3.21.66.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></a> </div>
 <div class="header-right"> <div id="stamp-pill" class="stamp-pill hidden" title="点击调整印章控领阈值"> <div id="stamp-pill-main" class="stamp-pill-main">
 <img id="header-stamp-icon" class="stamp-ico-sm" alt="" /> <span class="stamp-label">印章</span> <span id="stamp-count" class="stamp-count mono">--</span> <span id="stamp-limit-cap" class="stamp-limit-cap mono hidden"></span>
 <span id="stamp-warn-badge" class="stamp-warn-badge hidden">已满额·暂停领</span> </div> <span class="stamp-divider"></span> <button id="btn-refresh-stamp" class="stamp-refresh-btn" title="刷新印章余额">
@@ -268,7 +268,7 @@
   <div class="about-hero">
     <div class="about-hero-left">
       <span class="about-name">MagicKnightBot</span>
-      <a id="about-version" class="app-version mono" href="https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest" target="_blank" rel="noopener noreferrer">v0.0.14</a>
+      <a id="about-version" class="app-version mono" href="https://github.com/MangoGreenTeaz/MagicKnightBot/releases/latest" target="_blank" rel="noopener noreferrer">v0.0.15</a>
     </div>
     <div class="about-update-actions">
       <span id="about-update-status" class="pref-hint">每 30 分钟自动检测</span>
@@ -387,7 +387,7 @@
     <div class="modal-header">
       <div class="welcome-title-wrap">
         <span class="modal-title">欢迎使用 MagicKnightBot</span>
-        <span id="welcome-version" class="app-version mono">v0.0.14</span>
+        <span id="welcome-version" class="app-version mono">v0.0.15</span>
       </div>
       <button type="button" id="btn-welcome-x" class="modal-close-btn hidden" title="关闭">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>

@@ -265,6 +265,7 @@ class AppController:
         self._qmx_last_check_ts = 0.0
         self._last_qmx_slot = None
         self._qmx_retry_at_mono = 0.0
+        self._qmx_pushed_date = {}
         self._qmx_running = False
         self._start_lock = threading.Lock()
         self._qmx_stop_event = threading.Event()
@@ -938,7 +939,24 @@ class AppController:
                 qmx_done = bool(q_st.get("limit_hit") or ok_n >= max_ok or sw_n >= max_sw)
                 if qmx_done:
                     self._qmx_retry_at_mono = 0.0
-                    self._send_merged_or_qmx_push(res, mk_deferred=mk_deferred)
+                    today_k = botmod._today_str()
+                    uid_k = str(uid or "default")
+                    if not (res or {}).get("skipped") and self._qmx_pushed_date.get(uid_k) != today_k:
+                        self._send_merged_or_qmx_push(res, mk_deferred=mk_deferred)
+                        self._qmx_pushed_date[uid_k] = today_k
+                    elif mk_deferred:
+                        import notifier
+                        try:
+                            notifier.send_wechat(
+                                mk_deferred["title"],
+                                mk_deferred["desp"],
+                                options={"short": (mk_deferred.get("short") or "")[:60]},
+                                log_fn=botmod.log,
+                                event="complete",
+                            )
+                        except Exception as e:
+                            self._log(f"[推送] 发送异常：{e}", "warn")
+                        self._deferred_mk_notify = None
                 else:
                     import qmx_redbag
                     in_quiet = bool(opts.get("quiet_enabled", True)) and qmx_redbag.in_quiet_hours()
@@ -1595,6 +1613,13 @@ class AppController:
             ck = botmod.get_saved_douyu_cookie(uid)
             if not ck or "acf_uid=" not in ck:
                 return
+            import qmx_redbag as _qmx_mod
+            _opts0 = botmod.get_saved_qmx_opts()
+            _st0 = _qmx_mod.normalize_state(botmod.get_saved_qmx_state(uid))
+            _max_ok0 = int(_opts0.get("max_success") or _qmx_mod.DEFAULT_MAX_SUCCESS)
+            _max_sw0 = int(_opts0.get("max_switches") or _qmx_mod.DEFAULT_MAX_SWITCHES)
+            if _st0.get("limit_hit") or int(_st0.get("ok") or 0) >= _max_ok0 or int(_st0.get("switches") or 0) >= _max_sw0:
+                return
             self._qmx_running = True
             self._active_task = "qmx"
             self._qmx_stop_event.clear()
@@ -1627,7 +1652,10 @@ class AppController:
                     qmx_done = bool(q_st.get("limit_hit") or ok_n >= max_ok or sw_n >= max_sw)
                     if qmx_done:
                         self._qmx_retry_at_mono = 0.0
-                        self._send_merged_or_qmx_push(res)
+                        today_k = botmod._today_str()
+                        if not (res or {}).get("skipped") and self._qmx_pushed_date.get(uid) != today_k:
+                            self._send_merged_or_qmx_push(res)
+                            self._qmx_pushed_date[uid] = today_k
                     else:
                         in_quiet = bool(opts.get("quiet_enabled", True)) and qmx_redbag.in_quiet_hours()
                         in_cd = float(q_st.get("cooldown_until") or 0.0) > time.time()
