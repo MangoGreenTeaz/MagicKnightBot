@@ -117,12 +117,15 @@ class WebQRLoginSession:
         clip = None
         if raw_clip:
             pad = 24
-            x = max(0, int(raw_clip["x"]) - pad)
-            y = max(0, int(raw_clip["y"]) - pad)
-            w = min(vw - x, int(raw_clip["width"]) + pad * 2)
-            h = min(vh - y, int(raw_clip["height"]) + pad * 2)
-            if w >= 160 and h >= 160:
-                clip = {"x": x, "y": y, "width": w, "height": h, "scale": 1}
+            rx, ry = int(raw_clip["x"]), int(raw_clip["y"])
+            rw, rh = int(raw_clip["width"]), int(raw_clip["height"])
+            if rx + rw > 0 and ry + rh > 0 and rx < vw and ry < vh:
+                x = max(0, rx - pad)
+                y = max(0, ry - pad)
+                w = min(vw - x, rw + pad * 2)
+                h = min(vh - y, rh + pad * 2)
+                if w >= 160 and h >= 160:
+                    clip = {"x": x, "y": y, "width": w, "height": h, "scale": 1}
         png = page.screenshot(clip=clip)
         return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
@@ -186,6 +189,10 @@ class WebQRLoginSession:
             tmp_profile = tempfile.mkdtemp(prefix="mk_qr_login_")
             ctx, _exe = _bot_attr('launch_persistent')(pw, tmp_profile, headless=True, viewport=(vw, vh))
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            try:
+                page.set_viewport(vw, vh, 1)
+            except Exception:
+                pass
 
             page.goto(self._LOGIN_URL, timeout=45000)
             self._stop.wait(1.6)

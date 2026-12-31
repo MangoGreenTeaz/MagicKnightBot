@@ -2015,6 +2015,8 @@ class TestPropertiesAndInvariants(unittest.TestCase):
         self.assertIsNone(botmod.get_headless_fps_cap(headless=True, platform="win32", env={}))
         self.assertEqual(botmod.get_effective_viewport(headless=False, platform="linux", env={}), botmod.DESKTOP_VIEWPORT)
         self.assertEqual(botmod.get_effective_viewport(headless=True, platform="win32", env={}), botmod.DESKTOP_VIEWPORT)
+        # 显式传入非游戏默认视口（如扫码登录 1000x720）时，Linux headless 不得缩小覆盖，避免二维码裁出视口白图
+        self.assertEqual(botmod.get_effective_viewport(headless=True, default_vp=(1000, 720), platform="linux", env={}), (1000, 720))
 
     def test_prop_settings_tabs_sync_with_js(self):
         """设置页 Tab 不变量：index.html 中所有 #settings-tabs 的 data-tab 必须有对应 pane 且被 switchSettingsTab 覆盖"""

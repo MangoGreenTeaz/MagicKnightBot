@@ -436,10 +436,13 @@ def get_headless_fps_cap(headless=True, platform=None, env=None):
 
 
 def get_effective_viewport(headless=False, default_vp=DESKTOP_VIEWPORT, platform=None, env=None):
-    """Linux 无头模式下等比缩小视口至 360x572（像素面积减少 ~48%），大幅降低 SwiftShader CPU 软渲染开销。
+    """Linux 无头模式下将魔法骑士默认游戏视口等比缩小至 360x572，降低 SwiftShader CPU 软渲染开销。
+    调用方显式传入非默认视口（如扫码登录页 1000x720）时保持原尺寸，避免裁剪出界导致白图。
     可通过 MK_HEADLESS_VIEWPORT=WxH 自定义，或设 default 恢复桌面默认尺寸。
     """
     if not headless:
+        return tuple(default_vp)
+    if tuple(default_vp) != tuple(DESKTOP_VIEWPORT):
         return tuple(default_vp)
     plat = sys.platform if platform is None else platform
     environ = os.environ if env is None else env
