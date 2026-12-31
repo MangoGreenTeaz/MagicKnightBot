@@ -439,6 +439,40 @@ def run_qmx_session(cookie_header, *, state=None, save_state_fn=None, opts=None,
         pg._send("Network.enable", {}, timeout=5.0)
         pg._send("Network.setBlockedURLs", {"urls": BLOCKED_RESOURCE_URLS}, timeout=5.0)
         ctx.add_init_script(ULTRALIGHT_INIT_JS)
+        # 同步注入登录态 Cookie（网页扫码登录后 chrome_profile 已被清空，未注入会导致 page_fetch 返回「请登录」）
+        try:
+            target_uid = ""
+            for part in str(cookie_header or "").split(";"):
+                k, sep, v = part.strip().partition("=")
+                if sep and k.strip() == "acf_uid" and v.strip():
+                    target_uid = v.strip()
+                    break
+            cur_cks = ctx.cookies("https://www.douyu.com") or []
+            cur_uid = ""
+            for c in cur_cks:
+                if c.get("name") == "acf_uid" and c.get("value"):
+                    cur_uid = str(c.get("value")).strip()
+                    break
+            if (not cur_uid or (target_uid and cur_uid != target_uid)) and cookie_header and "acf_uid=" in str(cookie_header):
+                if cur_uid and target_uid and cur_uid != target_uid and hasattr(ctx, "clear_cookies"):
+                    ctx.clear_cookies()
+                to_set = []
+                for part in str(cookie_header).split(";"):
+                    k, sep, v = part.strip().partition("=")
+                    k = k.strip()
+                    if not sep or not k:
+                        continue
+                    to_set.append({
+                        "name": k,
+                        "value": v.strip(),
+                        "domain": ".douyu.com",
+                        "path": "/",
+                        "secure": True,
+                    })
+                if to_set and hasattr(ctx, "add_cookies") and ctx.add_cookies(to_set):
+                    _log(f"[星荐红包] 已自动同步登录态 Cookie（{len(to_set)} 项）", "dim")
+        except Exception:
+            pass
         return pg
 
     def _stopped():
