@@ -264,6 +264,7 @@ class AppController:
         self._sign_sched_state = {}
         self._qmx_last_check_ts = 0.0
         self._last_qmx_slot = None
+        self._qmx_retry_at_mono = 0.0
         self._qmx_running = False
         self._start_lock = threading.Lock()
         self._qmx_stop_event = threading.Event()
@@ -762,19 +763,22 @@ class AppController:
         free_left = botmod.query_free_left_http(rid=rid)
         if free_left is not None:
             if free_left <= 0:
+                self._mk_exhausted_date = today_key
+                self._last_hud_state["mkExhausted"] = True
                 if battle_cnt >= limit:
                     self._schedule_done_date = today_key
                     self._schedule_zero_hits = 0
-                    self._emit_ui({"schedule_done_today": True})
+                    self._emit_ui({"schedule_done_today": True, "status": {**self._last_hud_state, "hud": dict(self._last_hud_state["hud"])}})
                     self._log("[定时挂机] %02d:05 检查：服务端剩余 0（今日已打 %d/%d 局），今日不再重复检查，明日 00:05 自动恢复" % (cur.hour, battle_cnt, limit), "dim")
                     return
                 hits = int(getattr(self, "_schedule_zero_hits", 0) or 0) + 1
                 self._schedule_zero_hits = hits
                 if hits >= 2:
                     self._schedule_done_date = today_key
-                    self._emit_ui({"schedule_done_today": True})
+                    self._emit_ui({"schedule_done_today": True, "status": {**self._last_hud_state, "hud": dict(self._last_hud_state["hud"])}})
                     self._log("[定时挂机] %02d:05 检查：服务端剩余 0（今日记录 %d/%d 局，第 %d/2 次确认），今日不再重复检查，明日 00:05 自动恢复" % (cur.hour, battle_cnt, limit, hits), "dim")
                 else:
+                    self._emit_ui({"status": {**self._last_hud_state, "hud": dict(self._last_hud_state["hud"])}})
                     self._log("[定时挂机] %02d:05 检查：服务端剩余 0（今日记录 %d/%d 局，第 %d/2 次确认），下个整点再确认一次" % (cur.hour, battle_cnt, limit, hits), "dim")
                 return
             self._schedule_zero_hits = 0
@@ -926,7 +930,47 @@ class AppController:
             )
             self._emit_ui({"qmx_state": self.get_qmx_state()})
             if not self._qmx_stop_event.is_set() and not self._stop_event.is_set():
-                self._send_merged_or_qmx_push(res, mk_deferred=mk_deferred)
+                q_st = (res or {}).get("state") or self.get_qmx_state()
+                max_ok = int(opts.get("max_success") or 20)
+                max_sw = int(opts.get("max_switches") or 15)
+                ok_n = int(q_st.get("ok") or 0)
+                sw_n = int(q_st.get("switches") or 0)
+                qmx_done = bool(q_st.get("limit_hit") or ok_n >= max_ok or sw_n >= max_sw)
+                if qmx_done:
+                    self._qmx_retry_at_mono = 0.0
+                    self._send_merged_or_qmx_push(res, mk_deferred=mk_deferred)
+                else:
+                    import qmx_redbag
+                    in_quiet = bool(opts.get("quiet_enabled", True)) and qmx_redbag.in_quiet_hours()
+                    in_cd = float(q_st.get("cooldown_until") or 0.0) > time.time()
+                    if not in_quiet and not in_cd:
+                        self._qmx_retry_at_mono = time.monotonic() + 300.0
+                        retry_dt = datetime.datetime.now() + datetime.timedelta(seconds=300)
+                        next_txt = f"5 分钟后（{retry_dt.strftime('%H:%M')}）自动重新筛选"
+                    else:
+                        self._qmx_retry_at_mono = 0.0
+                        next_dt = datetime.datetime.now().replace(minute=5, second=0, microsecond=0)
+                        if next_dt <= datetime.datetime.now():
+                            next_dt = next_dt + datetime.timedelta(hours=1)
+                        next_txt = f"下次将于 {next_dt.strftime('%H:%M')} 自动巡检"
+                    self._log(
+                        f"[星荐红包] 本轮未达今日上限（已领 {ok_n}/{max_ok}，切房 {sw_n}/{max_sw}），暂不发送完成推送；{next_txt}",
+                        "dim",
+                    )
+                    if mk_deferred:
+                        # 魔法骑士已完成但全明星暂未达上限，先补发魔法骑士推送，避免战果丢失
+                        import notifier
+                        try:
+                            notifier.send_wechat(
+                                mk_deferred["title"],
+                                f"{mk_deferred['desp']}\n\n> 全明星推荐本轮暂未筛选到活跃红包房（已领 {ok_n}/{max_ok}），{next_txt}，达上限后再推送星荐结果。",
+                                options={"short": (mk_deferred.get("short") or "")[:60]},
+                                log_fn=botmod.log,
+                                event="complete",
+                            )
+                        except Exception as e:
+                            self._log(f"[推送] 发送异常：{e}", "warn")
+                        self._deferred_mk_notify = None
             return res
         except Exception as e:
             self._log(f"[星荐红包] 执行异常：{e}", "warn")
@@ -938,6 +982,7 @@ class AppController:
 
     def stop_qmx(self):
         self._serial_cancelled = True
+        self._qmx_retry_at_mono = 0.0
         cur = datetime.datetime.now()
         self._last_qmx_slot = (cur.strftime("%Y-%m-%d"), cur.hour)
         self._qmx_stop_event.set()
@@ -1120,8 +1165,11 @@ class AppController:
                         on_notify_hook=_hook,
                     )
                     self.bot.run()
-                    if getattr(self.bot, "free_left", None) == 0 and round_mode != "custom":
+                    fl = getattr(self.bot, "free_left", None)
+                    if fl is not None and fl <= 0:
                         self._mk_exhausted_date = botmod._today_str()
+                        self._last_hud_state["mkExhausted"] = True
+                        self._emit_ui({"status": {**self._last_hud_state, "hud": dict(self._last_hud_state["hud"])}})
                 except Exception as e:
                     self._log("[挂机运行异常] %r" % e, "err")
                     self._log_debug(traceback.format_exc(), "err")
@@ -1187,6 +1235,7 @@ class AppController:
 
     def force_stop(self):
         self._serial_cancelled = True
+        self._qmx_retry_at_mono = 0.0
         cur = datetime.datetime.now()
         self._last_qmx_slot = (cur.strftime("%Y-%m-%d"), cur.hour)
         self._qmx_stop_event.set()
@@ -1519,16 +1568,21 @@ class AppController:
         }
 
     def _check_auto_qmx(self, now=None):
-        """每小时第 05 分（与定时值守对齐）低频检查并串行触发星荐红包（绝不与魔法骑士挂机或登录并发）。"""
+        """每小时第 05 分（与定时值守对齐）巡检触发星荐红包；本轮因无活跃房提前结束时 5 分钟后自动重试。"""
         if not botmod.get_saved_qmx_enabled():
+            self._qmx_retry_at_mono = 0.0
             return
         cur = now or datetime.datetime.now()
-        if cur.minute != 5:
-            return
+        mono = time.monotonic()
+        retry_at = float(getattr(self, "_qmx_retry_at_mono", 0.0) or 0.0)
+        is_retry_due = bool(retry_at > 0.0 and mono >= retry_at)
         slot = (cur.strftime("%Y-%m-%d"), cur.hour)
-        if slot == getattr(self, "_last_qmx_slot", None):
+        is_hourly_due = bool(cur.minute == 5 and slot != getattr(self, "_last_qmx_slot", None))
+        if not is_retry_due and not is_hourly_due:
             return
-        self._last_qmx_slot = slot
+        if is_hourly_due:
+            self._last_qmx_slot = slot
+        self._qmx_retry_at_mono = 0.0
         with self._start_lock:
             if self.running or self.logging_in or getattr(self, "_qmx_running", False) or getattr(self, "_active_task", ""):
                 return
@@ -1564,6 +1618,26 @@ class AppController:
                     on_hud_fn=lambda h: (setattr(self, "_qmx_hud", dict(h)), self._emit_ui({"qmx_hud": dict(h)})),
                 )
                 self._emit_ui({"qmx_state": self.get_qmx_state()})
+                if not self._qmx_stop_event.is_set() and not self._stop_event.is_set():
+                    q_st = (res or {}).get("state") or self.get_qmx_state()
+                    max_ok = int(opts.get("max_success") or 20)
+                    max_sw = int(opts.get("max_switches") or 15)
+                    ok_n = int(q_st.get("ok") or 0)
+                    sw_n = int(q_st.get("switches") or 0)
+                    qmx_done = bool(q_st.get("limit_hit") or ok_n >= max_ok or sw_n >= max_sw)
+                    if qmx_done:
+                        self._qmx_retry_at_mono = 0.0
+                        self._send_merged_or_qmx_push(res)
+                    else:
+                        in_quiet = bool(opts.get("quiet_enabled", True)) and qmx_redbag.in_quiet_hours()
+                        in_cd = float(q_st.get("cooldown_until") or 0.0) > time.time()
+                        if not in_quiet and not in_cd:
+                            self._qmx_retry_at_mono = time.monotonic() + 300.0
+                            retry_dt = datetime.datetime.now() + datetime.timedelta(seconds=300)
+                            self._log(
+                                f"[星荐红包] 本轮未达今日上限（已领 {ok_n}/{max_ok}，切房 {sw_n}/{max_sw}），暂不发送完成推送；5 分钟后（{retry_dt.strftime('%H:%M')}）自动重新筛选",
+                                "dim",
+                            )
                 return res
             except Exception as e:
                 self._log(f"[星荐红包] 执行异常：{e}", "warn")
